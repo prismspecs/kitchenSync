@@ -154,6 +154,51 @@ to the private-network state that always works.
 
 ---
 
+## Future direction — zero-touch, self-forming installations (not implemented)
+
+**Product goal:** someone unboxes any number of identical kSync devices,
+plugs them in, and gets a working cluster without configuring each device or
+bringing a router. One node must establish the initial cluster; a human enters
+venue WiFi credentials at most once, if venue connectivity is wanted at all.
+
+Desired behaviour:
+
+1. Nodes discover a private `kSync-<cluster-id>` network and form the cluster
+   automatically. The initial network host and playback leader may begin as
+   the same node, but are distinct responsibilities in the long-term design.
+2. With no usable venue WiFi, the private kSync AP remains the installation's
+   router/LAN. Playback, discovery, uploads, and local control continue with
+   no upstream internet.
+3. When venue credentials are supplied once, the cluster receives them through
+   its encrypted private LAN. The preferred outcome is that the network host
+   uses a *separate* uplink radio (or Ethernet) for the venue connection and
+   shares it through routing/NAT; collaborators and controllers remain on the
+   private kSync LAN. This preserves the shared L2 path required by UDP
+   discovery and sync.
+4. A future failure policy must cover disappearance of the AP host without
+   split-brain: another node must be able to host the private network and the
+   cluster must re-elect its playback leader independently.
+
+This is deliberately not a commitment to "two WiFi radios on every node".
+Possible hardware paths are a second leader radio, Ethernet uplink, or
+identical dual-radio nodes with AP-host failover. A single radio doing AP and
+station mode simultaneously is not a reliable product assumption.
+
+Before implementation, resolve these gates:
+
+- deterministic, testable AP-host and playback-leader election;
+- credentials and cluster identity provisioning without exposing secrets in
+  logs or an open AP;
+- explicit binding of kSync UDP ports 5005/5006/9997 to the private interface
+  (the current default-route-derived broadcast selection is unsafe on
+  dual-homed nodes);
+- real-hardware recovery tests: first boot, late join, absent venue WiFi,
+  incorrect credentials, AP-host failure, and two installations in RF range.
+
+The current Phases 1–3 are a useful bootstrap, but they use a configured
+leader role and coordinate a whole-cluster migration to venue WiFi. They do
+not yet supply persistent private networking, role election, or AP failover.
+
 ## Non-goals / notes
 
 - **No NTP/internet dependency**: sync is relative (leader clock over UDP);
