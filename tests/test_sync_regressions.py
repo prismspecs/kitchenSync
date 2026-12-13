@@ -2,11 +2,14 @@
 """Regression tests for sync stability behavior."""
 
 import importlib
+import io
 import os
 import sys
+import tempfile
+import time
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 
@@ -101,6 +104,65 @@ class TestLeaderConfigTargeting(unittest.TestCase):
         msg = {"type": "config_request", "target_device_id": "pi4_1"}
         leader.LeaderPi._handle_config_request(dummy, msg, ("192.168.1.165", 5006))
         dummy.command_manager.send_command.assert_not_called()
+
+
+class TestLeaderMediaUpload(unittest.TestCase):
+    """Leaders must accept controller-pushed media too, not just collaborators."""
+
+    def test_leader_downloads_notified_file_and_reports_complete(self):
+        payload = b"fake video bytes"
+        sent = []
+
+        class FakeResponse:
+            status = 200
+            headers = {"Content-Length": str(len(payload))}
+
+            def __init__(self):
+                self.stream = io.BytesIO(payload)
+
+            def read(self, size=-1):
+                return self.stream.read(size)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dummy = SimpleNamespace(
+                config=SimpleNamespace(device_id="leader-1"),
+                video_manager=SimpleNamespace(
+                    get_primary_video_dir=lambda: tmpdir,
+                    trigger_background_scan=MagicMock(),
+                ),
+                _send_unicast=lambda message, host: sent.append((message, host)),
+                _message_targets_this_device=lambda msg: True,
+                _handle_file_list_request=MagicMock(),
+            )
+            dummy._send_transfer_progress = MethodType(leader.LeaderPi._send_transfer_progress, dummy)
+            dummy._handle_file_upload_notify = MethodType(leader.LeaderPi._handle_file_upload_notify, dummy)
+
+            with patch.object(leader.urllib.request, "urlopen", return_value=FakeResponse()):
+                dummy._handle_file_upload_notify(
+                    {"type": "file_upload_notify", "filename": "clip.mp4",
+                     "source_url": "http://10.0.0.1:8080/api/media/download?filename=clip.mp4"},
+                    ("10.0.0.1", 5006),
+                )
+
+                target = Path(tmpdir) / "clip.mp4"
+                for _ in range(100):
+                    if target.exists() and any(
+                        message.get("status") == "complete" for message, _host in sent
+                    ):
+                        break
+                    time.sleep(0.02)
+
+            self.assertEqual(target.read_bytes(), payload)
+            self.assertTrue(any(
+                message.get("status") == "complete" and message.get("device_id") == "leader-1"
+                for message, _host in sent
+            ))
 
 
 class TestGstDriverSetSpeed(unittest.TestCase):

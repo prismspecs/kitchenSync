@@ -126,6 +126,16 @@ python3 src/remote/controller.py
 ```
 Available at `http://<pi-ip>:8080`
 
+The landing page is a device grid with live video thumbnails (status, role,
+latency, current video). Clicking a device opens its media sidebar, where its
+current selection, available files, Load controls, and upload progress live;
+`Settings →` opens the per-device Configuration / Media / Logs view. Remote
+uploads are transcoded for the target device and then transferred. The original
+interface is still available at `/classic`;
+cluster transport and fleet update remain there. The controller uses only the
+Python standard library, so it can also run on a laptop on the same LAN
+(discovery is layer-2 broadcast; there is no authentication).
+
 ## Hardware Acceleration (Pi 5)
 
 kSync prefers hardware-accelerated GStreamer sinks:

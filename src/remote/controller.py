@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import hashlib
 import json
 import os
 import re
@@ -68,6 +69,8 @@ class ConversionJob:
 _conversion_jobs: Dict[str, ConversionJob] = {}
 _conversion_jobs_lock = threading.Lock()
 CONVERT_TMP = Path("media/.convert_tmp")
+THUMBNAIL_DIR = Path("media/.thumbnails")
+_thumbnail_lock = threading.Lock()
 
 
 # Leader -> Pi transfer tracking. Distinct from ConversionJob.upload_progress:
@@ -198,6 +201,95 @@ def list_available_schedules() -> list[str]:
     )
 
 
+def _find_media_path(filename: str) -> Optional[Path]:
+    """Return a local media file for an exact, basename-only filename."""
+    try:
+        if not filename or Path(filename).name != filename:
+            return None
+    except (TypeError, ValueError):
+        return None
+
+    for item in video_manager.list_videos():
+        if item.get("name") != filename:
+            continue
+        path = Path(item.get("path", ""))
+        if path.is_file():
+            return path
+
+    # The media inventory is refreshed asynchronously.  A freshly converted
+    # file must nevertheless be downloadable immediately by its target Pi.
+    find_video_file = getattr(video_manager, "find_video_file", None)
+    if not callable(find_video_file):
+        return None
+    direct_path = find_video_file(filename)
+    path = Path(direct_path) if direct_path else None
+    if path and path.is_file() and path.name == filename:
+        return path
+    return None
+
+
+def _thumbnail_cache_path(source: Path) -> Path:
+    stat = source.stat()
+    key = hashlib.sha256(
+        f"{source.resolve()}|{stat.st_mtime_ns}|{stat.st_size}".encode()
+    ).hexdigest()[:24]
+    return THUMBNAIL_DIR / f"{key}.jpg"
+
+
+def _generate_thumbnail(source: Path, target: Path) -> bool:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f".{target.stem}-{uuid.uuid4().hex}.jpg")
+    video_filter = (
+        "thumbnail,scale=640:360:force_original_aspect_ratio=decrease,"
+        "pad=640:360:(ow-iw)/2:(oh-ih)/2"
+    )
+
+    for seek in ("1", "0"):
+        try:
+            result = subprocess.run(
+                [
+                    "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                    "-ss", seek, "-i", str(source),
+                    "-frames:v", "1", "-vf", video_filter, "-q:v", "4",
+                    str(tmp),
+                ],
+                capture_output=True,
+                timeout=25,
+            )
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            break
+
+        if result.returncode == 0 and tmp.is_file() and tmp.stat().st_size > 0:
+            tmp.replace(target)
+            return True
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+    return False
+
+
+def get_thumbnail_path(filename: str) -> Optional[Path]:
+    source = _find_media_path(filename)
+    if not source:
+        return None
+
+    try:
+        target = _thumbnail_cache_path(source)
+    except OSError:
+        return None
+    if target.is_file() and target.stat().st_size > 0:
+        return target
+
+    with _thumbnail_lock:
+        if target.is_file() and target.stat().st_size > 0:
+            return target
+        if _generate_thumbnail(source, target):
+            return target
+    return None
+
+
 def _get_target_codec(pi_model: str) -> str:
     if "Raspberry Pi 4" in pi_model:
         return "h264"
@@ -212,6 +304,21 @@ def _get_conversion_job(device_id: str) -> Optional[ConversionJob]:
 def _set_conversion_job(job: ConversionJob) -> None:
     with _conversion_jobs_lock:
         _conversion_jobs[job.device_id] = job
+
+
+def _conversion_job_payload(device_id: str) -> Optional[Dict[str, Any]]:
+    """Return active conversion state for UI recovery after a page reload."""
+    job = _get_conversion_job(device_id)
+    if not job or job.status not in {"queued", "converting", "uploading"}:
+        return None
+    return {
+        "status": job.status,
+        "convert_progress": job.convert_progress,
+        "upload_progress": job.upload_progress,
+        "output_filename": job.output_filename,
+        "source_filename": job.source_filename,
+        "target_codec": job.target_codec,
+    }
 
 
 def _run_conversion(source_path: Path, output_path: Path, target_codec: str, device_id: str) -> bool:
@@ -568,12 +675,15 @@ def build_ui_state() -> Dict[str, Any]:
                     "total": transfer_job.total_bytes,
                     "error": transfer_job.error,
                 } if transfer_job else None,
+                "conversion_job": _conversion_job_payload(device_id),
                 "device_id": device_id,
                 "label": device_id,
-                "role": snapshot.get("role", "collaborator"),
+                "role": snapshot.get("role")
+                or ("leader" if info.get("status") == "leader" else "collaborator"),
                 "ip": info.get("ip", "unknown"),
                 "status": info.get("status", "unknown"),
                 "online": info.get("online", False),
+                "last_seen": info.get("last_seen"),
                 "video_file": info.get("video_file", ""),
                 "video_driver": info.get("video_driver", snapshot.get("video_driver", "")),
                 "is_optimized": info.get("is_optimized", False),
@@ -836,6 +946,11 @@ class RemoteHandler(BaseHTTPRequestHandler):
                 if not success:
                     return
 
+                # Keep UI inventory current, but do not make the transfer
+                # depend on this asynchronous scan (the download endpoint
+                # resolves the new file directly as well).
+                video_manager.trigger_background_scan(force=True)
+
                 # Conversion done, trigger upload to target device
                 job.status = "uploading"
                 _set_conversion_job(job)
@@ -859,9 +974,6 @@ class RemoteHandler(BaseHTTPRequestHandler):
                     },
                     target_pi=target_device_id,
                 )
-
-                # Trigger a media scan so the file appears locally
-                video_manager.trigger_background_scan(force=True)
 
                 # Actual completion is now driven by "download_progress" beacons
                 # from the target device (see _handle_download_progress), with
@@ -901,11 +1013,12 @@ class RemoteHandler(BaseHTTPRequestHandler):
         parsed_path = urlparse(self.path)
         path = parsed_path.path
 
-        if path == "/":
+        if path in ("/", "/classic"):
+            template_name = "index.html" if path == "/" else "classic.html"
             self.send_response(200)
             self.send_header("Content-type", "text/html")
             self.end_headers()
-            with open(TEMPLATE_DIR / "index.html", "rb") as f:
+            with open(TEMPLATE_DIR / template_name, "rb") as f:
                 self.wfile.write(f.read())
             return
 
@@ -938,14 +1051,8 @@ class RemoteHandler(BaseHTTPRequestHandler):
                 self.send_error(400, "filename required")
                 return
             
-            all_videos = video_manager.list_videos()
-            file_path = None
-            for v in all_videos:
-                if v["name"] == filename:
-                    file_path = Path(v["path"])
-                    break
-            
-            if not file_path or not file_path.exists():
+            file_path = _find_media_path(filename)
+            if not file_path:
                 self.send_error(404, "File not found")
                 return
                 
@@ -953,6 +1060,28 @@ class RemoteHandler(BaseHTTPRequestHandler):
                 self._send_file_range(file_path)
             except Exception as exc:
                 log_info(f"Download error: {exc}", component="remote")
+            return
+
+        if path == "/api/thumbnail":
+            query = parse_qs(parsed_path.query)
+            filename = query.get("filename", [None])[0]
+            thumbnail = get_thumbnail_path(filename) if filename else None
+            if not thumbnail:
+                self.send_error(404, "Thumbnail not available")
+                return
+
+            try:
+                data = thumbnail.read_bytes()
+            except OSError:
+                self.send_error(404, "Thumbnail not available")
+                return
+
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "public, max-age=3600")
+            self.end_headers()
+            self.wfile.write(data)
             return
 
         if path.startswith("/video_file"):
@@ -1081,6 +1210,12 @@ class RemoteHandler(BaseHTTPRequestHandler):
 
         if action == "api/media/convert-and-upload":
             self._handle_convert_and_upload()
+            return
+
+        if action == "api/discover":
+            command_manager.send_command({"type": "discover", "device_id": LOCAL_LEADER_ID})
+            log_info("Discover: manual scan requested from web UI", component="remote")
+            self._send_json({"status": "requested"})
             return
 
         payload = self._read_json_body()
@@ -1287,7 +1422,9 @@ class RemoteHandler(BaseHTTPRequestHandler):
                 defaults = config.get_default_values("leader")
                 config.clean_and_save_config("ksync_webui.ini", defaults, role="leader")
                 update_runtime_from_config()
-                refresh_local_snapshot()
+                config_snapshots[LOCAL_LEADER_ID] = build_config_snapshot(
+                    LOCAL_LEADER_ID, "leader", config
+                )
                 config_messages[LOCAL_LEADER_ID] = {
                     "status": "ok",
                     "requires_restart": True,

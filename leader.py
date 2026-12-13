@@ -12,6 +12,8 @@ import threading
 import time
 import argparse
 import signal
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -140,6 +142,7 @@ class LeaderPi:
         self.command_manager.register_handler("log_request", lambda msg, addr: self._handle_log_request(msg, addr))
         self.command_manager.register_handler("file_list_request", lambda msg, addr: self._handle_file_list_request(msg, addr))
         self.command_manager.register_handler("file_delete_request", lambda msg, addr: self._handle_file_delete_request(msg, addr))
+        self.command_manager.register_handler("file_upload_notify", lambda msg, addr: self._handle_file_upload_notify(msg, addr))
 
         self.command_manager.start_listening()
         self.command_manager.start_latency_probing()
@@ -439,6 +442,105 @@ class LeaderPi:
 
         # Always reply with updated list
         self._handle_file_list_request(msg, addr)
+
+    def _send_transfer_progress(self, filename: str, status: str, host: str,
+                                percent: float = 0.0, bytes_done: int = 0,
+                                total: int = 0, error: str = "") -> None:
+        """Report controller->leader transfer status to the remote UI."""
+        self._send_unicast({
+            "type": "download_progress",
+            "device_id": self.config.device_id,
+            "filename": filename,
+            "status": status,
+            "percent": round(percent, 1),
+            "bytes": bytes_done,
+            "total": total,
+            "error": error,
+        }, host)
+
+    def _handle_file_upload_notify(self, msg: dict, addr: tuple) -> None:
+        """Pull a new media file from the remote controller over HTTP.
+
+        Leaders own the cluster's media source, but in a controller-on-a-laptop
+        setup the file arrives here first, so the leader needs the same
+        transfer path collaborators have had.
+        """
+        if not self._message_targets_this_device(msg):
+            return
+
+        filename = msg.get("filename")
+        source_url = msg.get("source_url")
+        if not filename or not source_url:
+            return
+
+        safe_name = os.path.basename(filename)
+        if not safe_name or safe_name != filename:
+            return
+
+        def download_task():
+            host = addr[0]
+            target_path = os.path.join(self.video_manager.get_primary_video_dir(), safe_name)
+            self._send_transfer_progress(safe_name, "downloading", host)
+
+            try:
+                request = urllib.request.Request(source_url)
+                existing_size = os.path.getsize(target_path) if os.path.exists(target_path) else 0
+                if existing_size > 0:
+                    request.add_header("Range", f"bytes={existing_size}-")
+
+                with urllib.request.urlopen(request, timeout=30) as response:
+                    status = response.status if hasattr(response, "status") else response.getcode()
+                    content_length = int(response.headers.get("Content-Length", 0) or 0)
+
+                    if status == 206:
+                        mode = "ab"
+                        downloaded = existing_size
+                        total_size = existing_size + content_length
+                    elif status == 416:
+                        self.video_manager.trigger_background_scan(force=True)
+                        self._handle_file_list_request(msg, addr)
+                        self._send_transfer_progress(safe_name, "complete", host, percent=100.0)
+                        return
+                    else:
+                        mode = "wb"
+                        downloaded = 0
+                        total_size = content_length
+
+                    last_sent = 0.0
+                    with open(target_path, mode) as handle:
+                        while True:
+                            buffer = response.read(1024 * 64)
+                            if not buffer:
+                                break
+                            handle.write(buffer)
+                            downloaded += len(buffer)
+                            now = time.time()
+                            if now - last_sent >= 0.5:
+                                last_sent = now
+                                percent = (downloaded / total_size * 100) if total_size else 0.0
+                                self._send_transfer_progress(
+                                    safe_name, "downloading", host,
+                                    percent=percent, bytes_done=downloaded, total=total_size,
+                                )
+
+                self.video_manager.trigger_background_scan(force=True)
+                self._handle_file_list_request(msg, addr)
+                self._send_transfer_progress(
+                    safe_name, "complete", host,
+                    percent=100.0, bytes_done=downloaded, total=total_size,
+                )
+            except urllib.error.HTTPError as exc:
+                if exc.code == 416:
+                    self.video_manager.trigger_background_scan(force=True)
+                    self._handle_file_list_request(msg, addr)
+                    self._send_transfer_progress(safe_name, "complete", host, percent=100.0)
+                else:
+                    self._send_transfer_progress(safe_name, "error", host, error=str(exc))
+            except Exception as exc:
+                log_error(f"Upload download failed: {exc}", component="leader")
+                self._send_transfer_progress(safe_name, "error", host, error=str(exc))
+
+        threading.Thread(target=download_task, daemon=True).start()
 
     def _message_targets_this_device(self, msg: dict) -> bool:
         return message_targets_this_device(msg, self.config.device_id)

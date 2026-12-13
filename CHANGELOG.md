@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+### Web UI: Prominent Uploads + Device Thumbnails (2026-12-13)
+
+- The new UI now has a **prominent upload panel on every device detail page**. Choosing or dropping a video uploads it to the controller, then shows live stage-by-stage progress: browser upload → ffmpeg conversion (for remote devices) → network transfer to the device. Completion offers **Load on device** (or **Use in cluster** for the controller). Local controller uploads skip conversion. The panel uses the existing `/api/media/upload` and `/api/media/convert-and-upload` endpoints.
+- **Leaders now accept controller-pushed media too.** `leader.py` handles `file_upload_notify` with the same HTTP range/resume download and `download_progress` beacons collaborators use, so the UI does not mark a transfer complete when the target is the playout leader. Previously only collaborators handled the command, and the controller’s no-beacon fallback falsely reported success.
+- **Converted uploads no longer race the media inventory.** The conversion output is now directly and safely downloadable by exact basename before the asynchronous media scan finishes. Previously a target leader could receive `HTTP Error 404: File not found` despite ffmpeg reporting successful conversion, because the transfer notification was sent before its source file appeared in the controller’s cached inventory.
+- **Refreshing during conversion no longer produces a false upload failure.** A browser refresh aborts its original upload request, even though the controller may already have received the file and started ffmpeg. Active jobs are now returned in `/api/state`, and the page restores their conversion/transfer progress after reload.
+- **The device grid is now media-first.** Clicking a device opens a persistent sidebar alongside the grid, with the current selection marked, Load controls, and upload controls. The separate `Settings →` link opens that device’s configuration/log detail page. Cache-busters are `app.css?v=6` / `app.js?v=7`.
+- The device grid now shows a **real 16:9 thumbnail** for each device's current video. The controller generates and caches JPEGs on first request (`GET /api/thumbnail?filename=...`) with ffmpeg, serves only exact filenames from the media manager, and falls back to a "Preview unavailable" tile when the controller does not have a local copy of the device's file.
+- Config-tab helper text now points only fleet update and cluster transport at `/classic`; uploads are available in both UIs.
+
+### Web UI: Device Grid Landing Page + Per-Device Detail (2026-12-13)
+
+- The web UI is now **device-grid first**: `/` lists every node the controller knows about (status, role, IP, model, latency, sync mode, driver, current video, HEVC badge) and clicking a device opens a detail view with Configuration / Media / Logs tabs. The classic interface remains unchanged at `/classic`, and a "Classic controls" link is in the new header for cluster transport and fleet update (deliberately not exposed in the grid UI).
+- **Config editing is included**, with a confirmation dialog for critical keys (`role`, `device_id`, `video_file`, `sync_mode`, `remote_sync_mode`, `sync_peer_ip`, `cluster_name`, `wifi_ssid`, `wifi_password`, `hotspot_password`). Reset-to-defaults and media Load also confirm. No schema changes: the grid reads the existing `/api/state` payload plus `config_request`/`file_list_request`; saves still go through the existing `/api/config/save`.
+- Discovery: the controller now has a manual **Scan** (`POST /api/discover`) in addition to its periodic broadcast. Devices report `last_seen`, and nodes that only advertise `status = leader` (no config snapshot yet) are labeled `leader` instead of `collaborator`.
+- The local controller's "reset config" now rebuilds the config snapshot from the in-memory config, so the UI reflects the defaults instead of keeping stale values until the next request.
+- New UI is responsive (single-column grid and detail at ≤780px), follows `prefers-color-scheme` for dark mode, keeps the 1.5s state poll (10s config poll), and shows the classic "saved" message only after an actual save. It uses no frontend dependencies, so the controller still runs from a stock `python3` on a laptop.
+- Tests: `test_build_ui_state_labels_discovered_leader_without_snapshot` covers the role fallback. Full suite (29 unittest + 23 pytest) passes.
+
 ### setup.sh: x86 Mini PC (Debian 13) Path (2026-11-05)
 
 - `setup.sh` now detects the platform (`/proc/device-tree/model` says "Raspberry Pi" → `pi`, otherwise `pc`). The Pi path runs the same commands as before. The one shared addition, creating the `netdev` group if it is missing, does nothing on Pi OS.
