@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """What a leader does with Play, Stop, saved settings and cue outputs."""
 
+import io
+import json
 import os
 import sys
 import tempfile
@@ -145,6 +147,66 @@ class TestDisplays(unittest.TestCase):
         self.assertEqual((saved.display_loop, restarted), ("alone", True))
 
 
+class InlineThread:
+    """Runs its work at once, so that a test sees the result."""
+
+    def __init__(self, target, args=(), daemon=None):
+        self.start = lambda: target(*args)
+
+
+class TestSchedule(unittest.TestCase):
+    """Layers and cues on their way into the leader."""
+
+    CUE = {"time": 1, "type": "note_on", "channel": 1, "note": 60, "velocity": 127, "lane": "Motor"}
+    LAYER = {"name": "Motor", "protocol": "midi", "channel": 1}
+
+    def update(self, contents, layers=()):
+        """Save what an editor sent. Returns the leader and its file."""
+        with tempfile.TemporaryDirectory() as folder, patch.object(leader.threading, "Thread", InlineThread), \
+                patch.object(leader.urllib.request, "urlopen", return_value=io.BytesIO(json.dumps(contents).encode())):
+            node = make_leader()
+            node._send_schedule_response = MagicMock()
+            node.schedule = SimpleNamespace(layers=list(layers), cues=[])
+            node._schedule_write_path = lambda: Path(folder, "schedule.json")
+            node._handle_schedule_update({"source_url": "http://192.168.1.2:8080/x"}, ANY_ADDRESS)
+            return node, json.loads(Path(folder, "schedule.json").read_text())
+
+    def test_layers_are_saved_with_the_cues(self):
+        node, saved = self.update({"layers": [self.LAYER], "cues": [self.CUE]})
+        self.assertEqual(node.schedule.layers, [self.LAYER])
+        self.assertEqual(saved, {"layers": [self.LAYER], "cues": [self.CUE]})
+
+    def test_an_editor_that_does_not_know_layers_leaves_them_alone(self):
+        node, saved = self.update([self.CUE], layers=[self.LAYER])
+        self.assertEqual(node.schedule.layers, [self.LAYER])
+        self.assertEqual(saved["layers"], [self.LAYER])
+
+    def test_without_layers_the_file_stays_a_plain_list(self):
+        self.assertEqual(self.update([self.CUE])[1], [self.CUE])
+
+    def try_cue(self, cue, **outputs):
+        node = make_leader()
+        for name, output in outputs.items():
+            setattr(node, name, output)
+        with patch.object(leader, "find_serial_port", lambda: outputs.get("port")):
+            node._try_cue(cue)
+        return node
+
+    def test_trying_a_cue_says_why_it_was_not_sent(self):
+        with self.assertRaisesRegex(leader.ScheduleError, "No MIDI box"):
+            self.try_cue(self.CUE)
+        with self.assertRaisesRegex(leader.ScheduleError, "notes only"):
+            self.try_cue({"type": "control_change", "control": 1, "value": 2}, port="/dev/ttyACM0")
+        unreachable = SimpleNamespace(send_cue=lambda cue: False)
+        with self.assertRaisesRegex(leader.ScheduleError, "light box"):
+            self.try_cue({"protocol": "dmx"}, dmx_output=unreachable)
+
+    def test_a_midi_cue_can_be_tried(self):
+        box = MagicMock()
+        self.try_cue(self.CUE, port="/dev/ttyACM0", midi_manager=box)
+        box.send_cue_message.assert_called_once_with(self.CUE)
+
+
 class TestRepeatedRequests(unittest.TestCase):
     """The controller sends every command directly and by broadcast, so each
     one arrives twice. "Try it now" must still move a motor once."""
@@ -156,6 +218,9 @@ class TestRepeatedRequests(unittest.TestCase):
         node._recent_requests = leader.deque(maxlen=32)
         node.osc_handler = SimpleNamespace(send_cue=MagicMock(return_value=True))
         node._send_schedule_response = MagicMock()
+        threads = patch.object(leader.threading, "Thread", InlineThread)
+        threads.start()
+        self.addCleanup(threads.stop)
         return node
 
     def test_one_request_fires_once(self):

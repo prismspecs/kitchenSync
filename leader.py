@@ -31,7 +31,7 @@ from video.file_manager import VideoFileManager, is_film_name
 from networking.communication import SyncBroadcaster, CommandManager
 from networking.wifi_manager import WifiManager, start_leader_network_watchdog
 from networking.captive_portal import CaptivePortalServer, WifiProvisioner
-from core.schedule import Schedule, ScheduleError, validate_schedule_cues
+from core.schedule import Schedule, ScheduleError, validate_schedule, validate_schedule_cues
 from core import SystemState, get_ntp_status
 from core.logger import log_info, log_error, log_warning, enable_system_logging
 from core.node_common import (
@@ -43,6 +43,7 @@ from core.node_common import (
 from ui.displays import DisplayReport
 from ui.interface import CommandInterface, StatusDisplay
 from ui.window_manager import hide_mouse_cursor
+from protocols.dmx_handler import DmxOutput, DmxScheduler
 from protocols.midi_handler import MidiManager, MidiScheduler, find_serial_port, is_midi_cue
 from protocols.osc_handler import OSC_AVAILABLE, OscHandler, OscScheduler
 
@@ -118,11 +119,14 @@ class LeaderPi:
         self.command_manager = CommandManager()
 
         # Cue outputs have no on/off settings: what the schedule contains
-        # decides. OSC needs no hardware; MIDI opens at Play (_prepare_midi).
+        # decides. OSC and DMX go over the network and need no hardware here;
+        # MIDI opens at Play (_prepare_midi).
         self.midi_manager = None
         self.midi_scheduler = None
         self.osc_handler = OscHandler()
         self.osc_scheduler = OscScheduler(self.osc_handler)
+        self.dmx_output = DmxOutput()
+        self.dmx_scheduler = DmxScheduler(self.dmx_output)
 
         self._load_video()
 
@@ -347,6 +351,7 @@ class LeaderPi:
                 "device": find_serial_port() or "",
                 "cues": sum(is_midi_cue(cue) for cue in cues),
             },
+            "dmx": {"cues": sum(cue.get("protocol") == "dmx" for cue in cues)},
         }
 
     @transport_action
@@ -366,7 +371,7 @@ class LeaderPi:
         # Start system state
         self.system_state.start_session()
         session_started = self.system_state.start_time
-        cues = self.schedule.get_cues()
+        cues = self.schedule.active_cues()
 
         # Load the saved schedule only at playback start. Editing a running
         # show must not mutate the protocol events already in flight.
@@ -374,6 +379,8 @@ class LeaderPi:
         if self.midi_scheduler:
             self.midi_scheduler.load_schedule(cues)
         self.osc_scheduler.load_schedule(cues)
+        self.dmx_output.forget_others(cues)
+        self.dmx_scheduler.load_schedule(cues)
 
         # Start video playback
         if self.video_path:
@@ -423,6 +430,7 @@ class LeaderPi:
         if self.midi_scheduler:
             self.midi_scheduler.start_playback(0.0, video_duration)
         self.osc_scheduler.start_playback(video_duration)
+        self.dmx_scheduler.start_playback(video_duration)
 
         # Background loops belong to this session: without the second check, a
         # quick Stop then Play would leave the previous ones running as well.
@@ -435,7 +443,7 @@ class LeaderPi:
                 cmd = {
                     "type": "start",
                     "video_file": Path(self.video_path).name if self.video_path else None,
-                    "schedule": self.schedule.get_cues(),
+                    "schedule": self.schedule.active_cues(),
                     "start_time": self.system_state.start_time,
                     "leader_id": self.config.device_id,
                     "debug_mode": self.config.debug_mode,
@@ -473,7 +481,7 @@ class LeaderPi:
 
         threading.Thread(target=start_broadcast_loop, daemon=True).start()
 
-        # Protocol processing loop. OSC is intentionally leader-only to avoid
+        # Protocol processing loop. OSC and DMX are intentionally leader-only to avoid
         # every collaborating player triggering the same external device.
         def protocol_cue_loop():
             while session_active():
@@ -482,6 +490,7 @@ class LeaderPi:
                     if self.midi_scheduler:
                         self.midi_scheduler.process_cues(current_time)
                     self.osc_scheduler.process_cues(current_time)
+                    self.dmx_scheduler.process_cues(current_time)
                 time.sleep(0.02)
 
         if cues:
@@ -501,6 +510,7 @@ class LeaderPi:
         if self.midi_scheduler:
             self.midi_scheduler.stop_playback()
         self.osc_scheduler.stop_playback()
+        self.dmx_scheduler.stop_playback()
         self.system_state.stop_session()
         self.command_manager.send_command({"type": "stop", "leader_id": self.config.device_id})
         log_info("System stopped", component="leader")
@@ -516,6 +526,7 @@ class LeaderPi:
             if self.midi_scheduler:
                 self.midi_scheduler.reset(seconds)
             self.osc_scheduler.reset(seconds)
+            self.dmx_scheduler.reset(seconds)
         except Exception as e:
             log_error(f"An error occurred during seek: {e}", component="leader")
 
@@ -529,6 +540,7 @@ class LeaderPi:
             self.captive_portal.stop()
         if self.midi_manager:
             self.midi_manager.cleanup()
+        self.dmx_output.close()
         log_info("Cleanup completed", component="leader")
 
     def set_sync_param(self, param: str, value: Any) -> None:
@@ -689,6 +701,8 @@ class LeaderPi:
         }
         if cues is not None:
             response["cues"] = cues
+            # Also tells the editor that this version knows layers and DMX.
+            response["layers"] = self.schedule.layers
         self._send_unicast(response, host)
 
     def _handle_schedule_request(self, msg: dict, addr: tuple) -> None:
@@ -696,7 +710,7 @@ class LeaderPi:
         if not self._message_targets_this_device(msg):
             return
         try:
-            cues = validate_schedule_cues(self.schedule.get_cues())
+            _, cues = validate_schedule(self.schedule.contents())
             self._send_schedule_response("schedule_state", addr[0], status="ok", cues=cues)
         except ScheduleError as exc:
             self._send_schedule_response("schedule_state", addr[0], status="error", message=str(exc))
@@ -726,14 +740,17 @@ class LeaderPi:
                     raw = response.read(25 * 1024)
                 if len(raw) > 24 * 1024:
                     raise ScheduleError("Schedule download exceeds the 24 KiB limit")
-                cues = validate_schedule_cues(json.loads(raw.decode("utf-8")))
+                layers, cues = validate_schedule(json.loads(raw.decode("utf-8")))
+                if layers is None:  # from an editor that does not know them
+                    layers = self.schedule.layers
+                saved = {"layers": layers, "cues": cues} if layers else cues
                 target.parent.mkdir(parents=True, exist_ok=True)
                 temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
                 with open(temporary, "w", encoding="utf-8") as handle:
-                    json.dump(cues, handle, indent=2)
+                    json.dump(saved, handle, indent=2)
                     handle.write("\n")
                 os.replace(temporary, target)
-                self.schedule.cues = cues
+                self.schedule.layers, self.schedule.cues = layers, cues
                 log_info(f"Schedule updated with {len(cues)} cues; it will apply on next playback", component="leader")
                 self._send_schedule_response(
                     "schedule_update_result", addr[0], status="ok", cues=cues,
@@ -749,19 +766,38 @@ class LeaderPi:
         threading.Thread(target=download_schedule, daemon=True).start()
 
     def _handle_schedule_test(self, msg: dict, addr: tuple) -> None:
-        """Audition one OSC cue without changing playback or the saved schedule."""
+        """Send one cue without changing playback or the saved schedule."""
         if not self._message_targets_this_device(msg) or self._is_repeat(msg):
             return
-        try:
-            cue = msg.get("cue")
-            validated = validate_schedule_cues([cue])
-            if validated[0].get("protocol") != "osc":
-                raise ScheduleError("Only OSC cues can be auditioned")
-            if not self.osc_handler.send_cue(validated[0]):
-                raise ScheduleError("OSC client is unavailable on this leader")
-            self._send_schedule_response("schedule_test_result", addr[0], status="ok", message="OSC cue sent")
-        except ScheduleError as exc:
-            self._send_schedule_response("schedule_test_result", addr[0], status="error", message=str(exc))
+
+        def try_cue():
+            try:
+                self._try_cue(validate_schedule_cues([msg.get("cue")])[0])
+                self._send_schedule_response("schedule_test_result", addr[0], status="ok")
+            except ScheduleError as exc:
+                self._send_schedule_response("schedule_test_result", addr[0], status="error", message=str(exc))
+
+        # Opening a MIDI box takes two seconds, and other commands should not wait.
+        threading.Thread(target=try_cue, daemon=True).start()
+
+    def _try_cue(self, cue: dict) -> None:
+        """Raises ScheduleError, in words for the web page, if it was not sent."""
+        protocol = cue.get("protocol")
+        if protocol == "osc":
+            if not self.osc_handler.send_cue(cue):
+                raise ScheduleError(f"{cue['host']} cannot be reached")
+        elif protocol == "dmx":
+            if not self.dmx_output.send_cue(cue):
+                raise ScheduleError("The light box cannot be reached")
+        else:
+            if cue.get("type") == "control_change":
+                raise ScheduleError("The MIDI box understands notes only")
+            if not find_serial_port():
+                raise ScheduleError("No MIDI box is plugged in")
+            with self._transport_lock:
+                if not self.midi_manager:
+                    self._prepare_midi([cue])
+                self.midi_manager.send_cue_message(cue)
 
     def _is_repeat(self, msg: dict) -> bool:
         """Commands arrive twice, directly and by broadcast. That is harmless

@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
 """Contracts for portable schedule cues and leader-only OSC timeline output."""
 
+import json
+import socket
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "src"))
 
-from core.schedule import ScheduleError, validate_schedule_cues
+from core.schedule import Schedule, ScheduleError, validate_schedule, validate_schedule_cues
+from protocols.dmx_handler import DmxOutput, Universe, art_dmx
 from protocols.osc_handler import OscScheduler
 
 
@@ -42,6 +47,104 @@ class TestScheduleValidation(unittest.TestCase):
             cue[key] = value
             with self.assertRaises(ScheduleError):
                 validate_schedule_cues([cue])
+
+
+class TestDmxCues(unittest.TestCase):
+    def check(self, **keys):
+        return validate_schedule_cues([{"time": 1, "protocol": "dmx", "channel": 10, "values": [255], **keys}])[0]
+
+    def test_what_is_left_out_means_every_box_universe_0_at_once(self):
+        cue = self.check()
+        self.assertEqual((cue["host"], cue["universe"], cue["fade"]), ("", 0, 0))
+
+    def test_impossible_cues_are_refused(self):
+        self.check(channel=510, values=[1, 2, 3], fade=2.5, host="10.0.0.5", universe=32767)
+        for wrong in (
+            {"channel": 0}, {"channel": 513}, {"channel": True}, {"channel": 511, "values": [1, 2, 3]},
+            {"values": []}, {"values": [256]}, {"values": [-1]}, {"values": [1.5]}, {"values": 255}, {"values": [True]},
+            {"fade": -1}, {"fade": "2"}, {"universe": -1}, {"universe": 32768}, {"host": "lights"}, {"host": 5},
+        ):
+            with self.subTest(wrong), self.assertRaises(ScheduleError):
+                self.check(**wrong)
+
+
+class TestLayers(unittest.TestCase):
+    LAYERS = [{"name": "Motor", "protocol": "midi"}, {"name": "Lights", "protocol": "dmx", "muted": True}]
+    CUES = [
+        {"time": 1.0, "type": "note_on", "note": 60, "velocity": 127, "lane": "Motor"},
+        {"time": 2.0, "protocol": "dmx", "channel": 1, "values": [255], "lane": "Lights"},
+        {"time": 3.0, "type": "note_off", "note": 60},
+    ]
+
+    def test_a_list_of_cues_has_no_layers(self):
+        self.assertEqual(validate_schedule(self.CUES[:1]), (None, self.CUES[:1]))
+        self.assertEqual(validate_schedule({"layers": self.LAYERS, "cues": []}), (self.LAYERS, []))
+
+    def test_layers_need_different_names_and_a_known_protocol(self):
+        for wrong in (
+            [{"name": "", "protocol": "osc"}], [{"protocol": "osc"}], [{"name": "A", "protocol": "smoke"}], ["A"], "A",
+            [{"name": "A", "protocol": "osc"}, {"name": "A", "protocol": "dmx"}],
+            [{"name": "A", "protocol": "osc", "muted": "yes"}],
+        ):
+            with self.subTest(wrong), self.assertRaises(ScheduleError):
+                validate_schedule({"layers": wrong, "cues": []})
+
+    def test_a_file_with_layers_is_read_and_written_back(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "schedule.json")
+            path.write_text(json.dumps({"layers": self.LAYERS, "cues": self.CUES}))
+            with patch.object(Schedule, "_try_load_from_usb", lambda self: False):
+                schedule = Schedule(str(path))
+                schedule.remove_cue(0)
+                schedule.save_schedule()
+                again = Schedule(str(path))
+        self.assertEqual(again.layers, self.LAYERS)
+        self.assertEqual(again.cues, self.CUES[1:])
+
+    def test_cues_of_a_switched_off_layer_are_not_sent(self):
+        with patch.object(Schedule, "load_schedule", lambda self: None):
+            schedule = Schedule()
+        schedule._take({"layers": self.LAYERS, "cues": self.CUES})
+        self.assertEqual(schedule.active_cues(), [self.CUES[0], self.CUES[2]])
+        self.assertEqual(len(schedule.get_cues()), 3)
+
+
+class TestDmxOutput(unittest.TestCase):
+    def test_the_packet_is_what_the_art_net_standard_asks_for(self):
+        packet = art_dmx(0x0102, 7, bytes([9, 8]))
+        self.assertEqual(packet, b"Art-Net\x00\x00\x50\x00\x0e\x07\x00\x02\x01\x00\x02\x09\x08")
+
+    def test_a_fade_starts_from_the_value_the_light_has(self):
+        universe = Universe()
+        universe.change(3, [200], 0, now=0)
+        universe.change(3, [0], 4, now=10)
+        universe.settle(11)
+        self.assertEqual(universe.values[2], 150)
+        universe.change(3, [250], 1, now=11)  # another cue takes over halfway
+        universe.settle(11.5)
+        self.assertEqual(universe.values[2], 200)
+        universe.settle(99)
+        self.assertEqual((universe.values[2], universe.fades), (250, {}))
+        self.assertEqual(universe.values[3], 0)
+
+    def test_values_arrive_and_are_repeated(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as box:
+            box.bind(("127.0.0.1", 0))
+            box.settimeout(3)
+            output = DmxOutput(port=box.getsockname()[1])
+            self.addCleanup(output.close)
+            cue = {"protocol": "dmx", "host": "127.0.0.1", "universe": 0, "channel": 5, "values": [255, 0, 7], "fade": 0}
+            self.assertTrue(output.send_cue(cue))
+            first, second = box.recv(1024), box.recv(1024)
+            self.assertEqual(first[18 + 4:18 + 8], bytes([255, 0, 7, 0]))
+            self.assertEqual(len(first), 18 + 512)
+            self.assertEqual(first[18:], second[18:])
+            self.assertNotEqual(first[12], second[12], "boxes ignore a packet that looks old")
+
+            output.forget_others([cue])
+            self.assertEqual(len(output._universes), 1)
+            output.forget_others([])
+            self.assertEqual(len(output._universes), 0)
 
 
 class TestOscScheduler(unittest.TestCase):

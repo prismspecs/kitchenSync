@@ -4,10 +4,11 @@ Core Schedule Management for kSync
 Handles loading, saving, and editing MIDI schedules
 """
 
+import ipaddress
 import json
 import math
 from pathlib import Path
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
 
 
 # Try to import mido for MIDI file support
@@ -32,6 +33,68 @@ class ScheduleError(Exception):
 
 MAX_SCHEDULE_CUES = 250
 MAX_SCHEDULE_BYTES = 24 * 1024
+MAX_SCHEDULE_LAYERS = 64
+LAYER_PROTOCOLS = ("osc", "midi", "dmx")
+
+
+def _whole(value: Any, low: int, high: int) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
+
+
+def _check_dmx(cue: Dict[str, Any], name: str) -> None:
+    """Fill in and check the keys of a DMX cue. An empty host reaches every box."""
+    host, universe = cue.setdefault("host", ""), cue.setdefault("universe", 0)
+    channel, values, fade = cue.get("channel"), cue.get("values"), cue.setdefault("fade", 0)
+    if host:
+        try:
+            ipaddress.IPv4Address(str(host))
+        except ValueError as exc:
+            raise ScheduleError(f"{name} needs the IP address of the light box, or none") from exc
+    if not _whole(universe, 0, 32767):
+        raise ScheduleError(f"{name} universe must be between 0 and 32767")
+    if not _whole(channel, 1, 512):
+        raise ScheduleError(f"{name} channel must be between 1 and 512")
+    if not isinstance(values, list) or not values or not all(_whole(value, 0, 255) for value in values):
+        raise ScheduleError(f"{name} needs values between 0 and 255")
+    if channel + len(values) > 513:
+        raise ScheduleError(f"{name} goes past channel 512")
+    if isinstance(fade, bool) or not isinstance(fade, (int, float)) or not 0 <= fade <= 3600:
+        raise ScheduleError(f"{name} fade must be between 0 and 3600 seconds")
+
+
+def validate_schedule_layers(layers: Any) -> List[Dict[str, Any]]:
+    """Check the layers of the timeline editor, in their order on the page.
+
+    A layer is one thing the show controls. Cues belong to it by name, in their
+    `lane`, and carry everything needed to send them. So a player needs a layer
+    only to know whether it is switched off; the rest is for the editor."""
+    if not isinstance(layers, list) or len(layers) > MAX_SCHEDULE_LAYERS:
+        raise ScheduleError(f"Layers must be a list of at most {MAX_SCHEDULE_LAYERS}")
+    names = set()
+    for layer in layers:
+        name = layer.get("name") if isinstance(layer, dict) else None
+        if not isinstance(name, str) or not name.strip() or len(name) > 60 or name in names:
+            raise ScheduleError("Every layer needs a name of its own")
+        names.add(name)
+        if layer.get("protocol") not in LAYER_PROTOCOLS:
+            raise ScheduleError(f"Layer {name} has unsupported protocol '{layer.get('protocol')}'")
+        if not isinstance(layer.get("muted", False), bool):
+            raise ScheduleError(f"Layer {name} is either muted or not")
+    return [dict(layer) for layer in layers]
+
+
+def validate_schedule(contents: Any) -> Tuple[Optional[List[Dict[str, Any]]], List[Dict[str, Any]]]:
+    """Check what is in a schedule file: {"layers": [...], "cues": [...]}, or just
+    the list of cues, as files without layers have always been. Returns both, with
+    None for layers that are not mentioned."""
+    layers = None
+    if isinstance(contents, dict):
+        layers = validate_schedule_layers(contents.get("layers", []))
+        contents = contents.get("cues", [])
+    cues = validate_schedule_cues(contents)
+    if len(json.dumps([layers, cues]).encode("utf-8")) > MAX_SCHEDULE_BYTES:
+        raise ScheduleError(f"Schedule exceeds the {MAX_SCHEDULE_BYTES // 1024} KiB transfer limit")
+    return layers, cues
 
 
 def validate_schedule_cues(cues: Any) -> List[Dict[str, Any]]:
@@ -80,6 +143,8 @@ def validate_schedule_cues(cues: Any) -> List[Dict[str, Any]]:
             cue["port"] = port
             cue["address"] = address
             cue["args"] = args
+        elif protocol == "dmx":
+            _check_dmx(cue, f"DMX cue {index + 1}")
         elif protocol is not None:
             raise ScheduleError(f"Cue {index + 1} has unsupported protocol '{protocol}'")
 
@@ -100,6 +165,7 @@ class Schedule:
     def __init__(self, schedule_file: str = "schedule.json"):
         self.schedule_file = Path(schedule_file)
         self.cues: List[Dict[str, Any]] = []
+        self.layers: List[Dict[str, Any]] = []
         self.usb_schedule_path = None
         self.load_schedule()
 
@@ -113,7 +179,7 @@ class Schedule:
         try:
             if self.schedule_file.exists():
                 with open(self.schedule_file, "r") as f:
-                    self.cues = json.load(f)
+                    self._take(json.load(f))
                 print(f" Loaded local schedule with {len(self.cues)} cues")
             else:
                 print(" No schedule file found, using empty schedule")
@@ -122,6 +188,16 @@ class Schedule:
             raise ScheduleError(f"Invalid JSON in schedule file: {e}")
         except Exception as e:
             raise ScheduleError(f"Error loading schedule: {e}")
+
+    def _take(self, contents: Any) -> None:
+        """Take over the contents of a JSON file, with or without layers."""
+        with_layers = isinstance(contents, dict)
+        self.layers = contents.get("layers", []) if with_layers else []
+        self.cues = contents.get("cues", []) if with_layers else contents
+
+    def contents(self) -> Any:
+        """What belongs in the JSON file."""
+        return {"layers": self.layers, "cues": self.cues} if self.layers else self.cues
 
     def _try_load_from_usb(self) -> bool:
         """Try to load schedule from USB drive"""
@@ -153,7 +229,7 @@ class Schedule:
         """Load JSON schedule file"""
         try:
             with open(schedule_path, "r") as f:
-                self.cues = json.load(f)
+                self._take(json.load(f))
             self.usb_schedule_path = schedule_path
             print(
                 f" Loaded USB JSON schedule with {len(self.cues)} cues from {schedule_path}"
@@ -272,7 +348,7 @@ class Schedule:
         """Load JSON schedule from specific path"""
         try:
             with open(schedule_path, "r") as f:
-                self.cues = json.load(f)
+                self._take(json.load(f))
             print(
                 f" Loaded JSON schedule with {len(self.cues)} cues from {schedule_path}"
             )
@@ -361,7 +437,7 @@ class Schedule:
         """Save current schedule to JSON file"""
         try:
             with open(self.schedule_file, "w") as f:
-                json.dump(self.cues, f, indent=2)
+                json.dump(self.contents(), f, indent=2)
             print(f" Schedule saved ({len(self.cues)} cues)")
         except Exception as e:
             raise ScheduleError(f"Error saving schedule: {e}")
@@ -388,6 +464,11 @@ class Schedule:
     def get_cues(self) -> List[Dict[str, Any]]:
         """Get all cues"""
         return self.cues.copy()
+
+    def active_cues(self) -> List[Dict[str, Any]]:
+        """The cues to send: all but those of switched-off layers."""
+        muted = {layer.get("name") for layer in self.layers if layer.get("muted")}
+        return [cue for cue in self.cues if cue.get("lane") not in muted]
 
     def get_cue_count(self) -> int:
         """Get number of cues"""

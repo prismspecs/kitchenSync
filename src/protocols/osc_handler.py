@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """OSC output and timeline scheduling for kSync."""
 
-import bisect
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 from core.logger import log_error, log_info, log_warning
+from protocols.cue_scheduler import CueScheduler
 
 try:
     from pythonosc import udp_client
@@ -55,94 +55,6 @@ class OscHandler:
             return False
 
 
-class OscScheduler:
-    """Fire OSC-only schedule cues as leader playback time advances.
-
-    This intentionally runs on the leader only. Collaborators receive the full
-    schedule for legacy MIDI compatibility, but must never duplicate external
-    OSC side effects.
-    """
-
+class OscScheduler(CueScheduler):
     def __init__(self, osc_handler: OscHandler):
-        self.osc_handler = osc_handler
-        self.schedule: List[Dict[str, Any]] = []
-        self.is_running = False
-        self.video_duration: Optional[float] = None
-        self.previous_playback_time: Optional[float] = None
-        self.last_effective_time: Optional[float] = None
-        self.loop_count = 0
-        self._next_cue_index = 0
-
-    def load_schedule(self, schedule: List[Dict[str, Any]]) -> None:
-        self.schedule = sorted(
-            (cue for cue in schedule if cue.get("protocol") == "osc"),
-            key=lambda cue: cue.get("time", 0),
-        )
-        self.reset()
-        log_info(f"Loaded OSC schedule with {len(self.schedule)} cues", component="osc")
-
-    def reset(self, seek_time: Optional[float] = None) -> None:
-        self._next_cue_index = 0
-        if seek_time is not None and self.schedule:
-            times = [cue.get("time", 0) for cue in self.schedule]
-            # Seeking never auditions the cue already at the playhead.
-            self._next_cue_index = bisect.bisect_right(times, seek_time)
-        self.previous_playback_time = None
-        self.last_effective_time = None
-
-    def start_playback(self, video_duration: Optional[float] = None) -> None:
-        self.video_duration = video_duration
-        self.is_running = True
-        self.loop_count = 0
-        self.reset()
-        log_info("Started OSC timeline", component="osc")
-
-    def stop_playback(self) -> None:
-        self.is_running = False
-        self.previous_playback_time = None
-        self.last_effective_time = None
-        log_info("Stopped OSC timeline", component="osc")
-
-    def process_cues(self, current_time: float) -> None:
-        if not self.is_running or not self.schedule:
-            return
-        if isinstance(current_time, bool) or not isinstance(current_time, (int, float)):
-            return
-
-        playback_time = float(current_time)
-        if self.video_duration and self.video_duration > 0:
-            effective_time = playback_time % self.video_duration
-            loop_detected = self.previous_playback_time is not None and (
-                playback_time + 0.5 < self.previous_playback_time
-                or int(playback_time // self.video_duration) > self.loop_count
-            )
-        else:
-            effective_time = playback_time
-            loop_detected = (
-                self.previous_playback_time is not None
-                and playback_time + 0.5 < self.previous_playback_time
-            )
-
-        if loop_detected:
-            self.loop_count += 1
-            self.reset()
-            self.previous_playback_time = playback_time
-            self.last_effective_time = effective_time
-            log_info(f"OSC schedule loop #{self.loop_count} started", component="osc")
-            return
-
-        if self.last_effective_time is not None and effective_time < self.last_effective_time:
-            self.reset(effective_time)
-            self.previous_playback_time = playback_time
-            self.last_effective_time = effective_time
-            return
-
-        while self._next_cue_index < len(self.schedule):
-            cue = self.schedule[self._next_cue_index]
-            if cue.get("time", 0) > effective_time:
-                break
-            self.osc_handler.send_cue(cue)
-            self._next_cue_index += 1
-
-        self.previous_playback_time = playback_time
-        self.last_effective_time = effective_time
+        super().__init__(osc_handler, "osc")
