@@ -9,8 +9,8 @@ body[data-route="schedule"] .view {
 
 .tl {
     --side: 56px;            /* page margin */
-    --start: 168px;          /* where 0:00 sits, in line with the tools above it */
-    --lane: 34px;
+    --start: 264px;          /* where 0:00 sits, in line with the tools above it */
+    --lane: 40px;
     flex: 1;
     display: flex;
     flex-direction: column;
@@ -157,15 +157,15 @@ body[data-route="schedule"] .view {
     font-size: 14px;
 }
 
-/* As tall as a cue's form, so the line stays put when one opens. */
+/* As tall as the taller form, so the line stays put when one opens. */
 .tl-side {
     flex: 1 1 330px;
     display: flex;
     flex-direction: column;
     justify-content: center;
     min-width: 0;
-    min-height: 392px;
-    max-width: 420px;
+    min-height: 440px;
+    max-width: 440px;
 }
 
 .tl-title {
@@ -266,7 +266,8 @@ input.tl-title:focus {
 #tl-time,
 #tl-address,
 #tl-args,
-#tl-target {
+#tl-target,
+#tl-box {
     font-family: var(--mono);
     font-size: 14px;
 }
@@ -308,6 +309,77 @@ input.tl-title:focus {
     flex-wrap: wrap;
     gap: 8px;
     margin-top: 16px;
+}
+
+.tl-form-actions .btn[aria-label] {
+    width: 44px;
+    padding: 0;
+}
+
+.tl-order {
+    display: flex;
+    gap: 8px;
+}
+
+/* What a layer sends: the same stops as on the line. */
+.tl-kinds {
+    margin: 16px 0 0;
+    padding: 0;
+    border: 0;
+}
+
+.tl-kinds legend {
+    padding: 0;
+    margin-bottom: 4px;
+    font-size: 14px;
+    color: var(--muted);
+}
+
+.tl-kinds label {
+    display: grid;
+    grid-template-columns: 18px 46px 1fr;
+    gap: 0 10px;
+    align-items: baseline;
+    padding: 7px 0;
+    font-size: 15px;
+    line-height: 20px;
+    cursor: pointer;
+}
+
+.tl-kinds label span {
+    font-size: 14px;
+    color: var(--muted);
+}
+
+.tl-kinds input {
+    appearance: none;
+    align-self: start;
+    width: 18px;
+    height: 18px;
+    margin: 1px 0 0;
+    border: 2px solid var(--line-strong);
+    border-radius: 50%;
+    background: var(--bg);
+    cursor: inherit;
+}
+
+.tl-kinds label:hover input:enabled {
+    border-color: var(--accent);
+}
+
+.tl-kinds input:checked {
+    border-color: var(--accent);
+    background: var(--accent);
+}
+
+.tl-kinds input:focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 3px;
+}
+
+.tl-kinds label:has(input:disabled) {
+    color: var(--muted);
+    cursor: not-allowed;
 }
 
 /* ---------- Tools ---------- */
@@ -387,12 +459,23 @@ input.tl-title:focus {
     display: flex;
     align-items: center;
     height: var(--lane);
-    font-size: 14px;
-    line-height: 16px;
-    color: var(--muted);
+    font-size: 15px;
+    line-height: 17px;
 }
 
-.tl-lane-name span {
+.tl-layer {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    padding: 0 8px 0 0;
+    border: 0;
+    background: none;
+    color: var(--ink-2);
+    line-height: 17px;
+    text-align: left;
+}
+
+.tl-layer span {
     overflow: hidden;
     display: -webkit-box;
     -webkit-box-orient: vertical;
@@ -400,10 +483,77 @@ input.tl-title:focus {
     overflow-wrap: anywhere;
 }
 
+.tl-layer small {
+    display: block;
+    font-size: 13px;
+    line-height: 15px;
+}
+
+.tl-lane-name:has(small) .tl-layer span {
+    -webkit-line-clamp: 1;
+}
+
+.tl-layer:hover {
+    color: var(--accent);
+}
+
+.tl-lane-name .tl-layer[aria-pressed="true"] {
+    font-weight: 700;
+    color: var(--ink);
+}
+
 /* Switched on at the moment the line stands at. */
-.tl-lane-name.is-on {
+.tl-lane-name.is-on .tl-layer {
     font-weight: 600;
     color: var(--accent);
+}
+
+.tl-lane-name.is-muted .tl-layer {
+    font-weight: 400;
+    color: var(--muted);
+}
+
+.tl-plus {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    color: var(--muted);
+}
+
+.tl-plus:hover:enabled {
+    background: var(--surface-3);
+    color: var(--ink);
+}
+
+.tl-new-layer {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-height: var(--lane);
+    padding: 0;
+    border: 0;
+    background: none;
+    font-size: 15px;
+    font-weight: 500;
+    line-height: 17px;
+    text-align: left;
+    color: var(--accent);
+}
+
+.tl-new-layer:hover:enabled {
+    text-decoration: underline;
+    text-underline-offset: 4px;
+}
+
+.tl-plus:disabled,
+.tl-new-layer:disabled {
+    visibility: hidden;
 }
 
 .tl-scroll {
@@ -602,21 +752,46 @@ input.tl-title:focus {
     position: absolute;
     left: 0;
     right: 0;
-    top: 16px;
+    top: calc(50% - 1px);
     height: 1px;
     background: var(--line-strong);
 }
 
+.tl-lane.is-selected::before {
+    background: var(--ink);
+}
+
 .tl-span {
     position: absolute;
-    top: 13px;
+    top: calc(50% - 4px);
     height: 8px;
     background: var(--accent);
 }
 
+/* A muted layer keeps its cues, but nothing is sent. */
+.tl-lane.is-muted .tl-span {
+    background: var(--line-strong);
+}
+
+.tl-lane.is-muted .tl-mark:not(.is-selected) {
+    background-image: linear-gradient(var(--line-strong), var(--line-strong));
+}
+
+.tl-cue.is-muted .tl-stop::before {
+    border-color: var(--line-strong);
+}
+
+.tl-cue.is-muted.is-past .tl-stop::before {
+    background: var(--line-strong);
+}
+
+.tl-cue.is-muted .tl-label strong {
+    color: var(--muted);
+}
+
 .tl-mark {
     position: absolute;
-    top: 2px;
+    top: calc(50% - 15px);
     width: 18px;
     height: 30px;
     margin-left: -9px;
@@ -671,7 +846,7 @@ input.tl-title:focus {
     transform: translateX(-50%);
 }
 
-/* ---------- Film and zoom ---------- */
+/* ---------- Zoom ---------- */
 
 .tl-foot {
     display: flex;
@@ -679,36 +854,6 @@ input.tl-title:focus {
     align-items: center;
     gap: 8px 28px;
     padding: 12px 72px 24px var(--start);
-}
-
-.tl-film {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 0 18px;
-}
-
-.tl-film strong {
-    font-weight: 600;
-}
-
-.tl-film span {
-    color: var(--muted);
-    font-variant-numeric: tabular-nums;
-}
-
-.tl-link {
-    min-height: 44px;
-    padding: 0;
-    border: 0;
-    background: none;
-    font-weight: 500;
-    color: var(--accent);
-}
-
-.tl-link:hover {
-    text-decoration: underline;
-    text-underline-offset: 4px;
 }
 
 .tl-hint {
@@ -771,7 +916,7 @@ input.tl-title:focus {
 @media (max-width: 780px) {
     .tl {
         --side: 18px;
-        --start: 104px;
+        --start: 136px;
     }
 
     .tl-stage {
@@ -816,5 +961,10 @@ input.tl-title:focus {
 
     .tl-zoom {
         margin-left: 0;
+    }
+
+    /* The form of the layer has the same button, with more room around it. */
+    .tl-plus {
+        display: none;
     }
 }

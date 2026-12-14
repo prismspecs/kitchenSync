@@ -1,7 +1,7 @@
-/* The timeline editor: one line, the cues on it, and what they drive.
+/* The timeline editor: one line, the cues on it, and the layers they belong to.
    Design: .agents/skills/ksync-interface-design, "The editor".
 
-   Uses the state, requests and wording helpers of app.js. State polls only
+   What a cue sends is in cues.js. Uses the state, requests and wording helpers of app.js. State polls only
    refresh words and dots; they never rebuild what someone is editing. */
 
 const Timeline = (() => {
@@ -10,14 +10,8 @@ const Timeline = (() => {
     const LABEL_INSET_PX = 11;      // a cue's label starts this far left of its moment
     const PICTURE_SLACK_SECONDS = 0.25;
     const UNDO_STEPS = 60;
-    const KINDS = {
-        osc: 'OSC message',
-        note_on: 'MIDI: turn on',
-        note_off: 'MIDI: turn off',
-        control_change: 'MIDI: set a value',
-    };
-
-    let schedule = null;            // what the leader sent: status, cues, editable, osc_enabled
+    let schedule = null;            // what the leader sent: status, layers, cues, editable, osc_enabled
+    let knowsLayers = false;        // older versions of kSync keep only the cues
     let leaderId = null;
     let loading = false;
     let loadedAt = 0;
@@ -28,9 +22,11 @@ const Timeline = (() => {
     let undoSteps = [];
 
     let screenId = null;            // whose picture is shown
-    let selectedId = null;
+    let selectedId = null;          // the cue whose form is open
+    let selectedLayer = null;       // or the layer, by name
+    let freshId = null;             // a new cue whose command nobody has touched
     let length = 60;                // seconds the line covers
-    let zoom = 1;                   // 1 shows the whole film
+    let zoom = 1;                   // 1 shows the whole video
     let playhead = 0;
     let following = true;           // the playhead rides along with the running show
     let previewing = false;         // the picture plays on this computer only
@@ -46,12 +42,20 @@ const Timeline = (() => {
     let zoomAnchor = null;          // { x, time, at } during one turn of the wheel
     let sentPlaying = false;        // for devices that do not report what they do
     let spans = [];                 // { lane, from, to } while something is switched on
-    let drift = [];                 // { screen, at, value } over the last pass of the film
+    let drift = [];                 // { screen, at, value } over the last pass of the video
+
+    const icon = (path) => `<svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2"><path d="${path}"/></svg>`;
+    const PLUS = icon('M7 1v12M1 7h12');
+    const ARROW_UP = icon('M7 13V2M2 7l5-5 5 5');
+    const ARROW_DOWN = icon('M7 1v11M2 7l5 5 5-5');
 
     const find = (selector) => view.querySelector(selector);
     const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
     const cues = () => (Array.isArray(schedule?.cues) ? schedule.cues : []);
     const cueById = (id) => cues().find((cue) => cue.id === id) || null;
+    const layers = () => (Array.isArray(schedule?.layers) ? schedule.layers : []);
+    const layerNamed = (name) => layers().find((layer) => layer.name === name) || null;
+    const cuesOn = (name) => cues().filter((cue) => cue.lane === name);
     const writable = () => schedule?.editable !== false;
     const leader = () => screens().find((device) => roleKey(device.role) === 'leader') || null;
     const screen = () => deviceById(screenId) || deviceById(leaderId);
@@ -62,69 +66,12 @@ const Timeline = (() => {
         if (el && el.textContent !== text) el.textContent = text;
     }
 
-    /* ---------- What a cue is, in words ---------- */
-
-    function kindOf(cue) {
-        if (cue.protocol === 'osc') return 'osc';
-        // The oldest MIDI cues say only how hard: 0 is off.
-        return cue.type || (Number(cue.velocity) > 0 ? 'note_on' : 'note_off');
-    }
-
-    function messageText(cue) {
-        switch (kindOf(cue)) {
-            case 'osc': return `${cue.address || ''} ${formatValues(cue.args)}`.trim();
-            case 'note_on': return `Note ${cue.note} on`;
-            case 'note_off': return `Note ${cue.note} off`;
-            case 'control_change': return `Control ${cue.control} to ${cue.value}`;
-            default: return String(cue.type);
-        }
-    }
-
-    const cueName = (cue) => cue.label || cue.description || messageText(cue) || 'Cue';
-
-    /* Where a cue belongs when nobody has said: /lights/scene is Lights. */
-    function guessLane(cue) {
-        switch (kindOf(cue)) {
-            case 'osc': {
-                const first = String(cue.address || '').split('/').find(Boolean) || 'Messages';
-                const words = first.replace(/[_-]+/g, ' ');
-                return words.charAt(0).toUpperCase() + words.slice(1);
-            }
-            case 'control_change': return `Control ${cue.control}`;
-            // Notes 60 to 71 are the twelve outputs of the relay box.
-            default: return cue.note >= 60 && cue.note <= 71 ? `Output ${cue.note - 59}` : `Note ${cue.note}`;
-        }
-    }
-
-    const laneOf = (cue) => (typeof cue.lane === 'string' && cue.lane.trim()) || guessLane(cue);
-
-    function laneNames() {
-        return [...new Set(cues().map(laneOf))]
-            .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
-    }
-
-    /* true: switches something on. false: off. null: neither, a plain event. */
-    function switches(cue) {
-        const kind = kindOf(cue);
-        if (kind === 'note_off') return false;
-        if (kind === 'note_on') return Number(cue.velocity ?? 127) > 0;
-        const value = kind === 'control_change' ? cue.value : (cue.args?.length === 1 ? cue.args[0] : null);
-        if (typeof value === 'boolean') return value;
-        return typeof value === 'number' ? value > 0 : null;
-    }
-
-    function switchTarget(cue) {
-        return cue.protocol === 'osc'
-            ? `${cue.host}:${cue.port}${cue.address}`
-            : `${cue.channel ?? 1}/${kindOf(cue) === 'control_change' ? `c${cue.control}` : `n${cue.note}`}`;
-    }
-
     /* From the moment something is turned on until it is turned off. Things that
        are never turned off (a scene number, a single message) get no span. */
     function findSpans() {
         const targets = new Map();
         [...cues()].sort((a, b) => a.time - b.time).forEach((cue) => {
-            const key = `${laneOf(cue)}\n${switchTarget(cue)}`;
+            const key = `${cue.lane}\n${Cues.target(cue)}`;
             if (!targets.has(key)) targets.set(key, []);
             targets.get(key).push(cue);
         });
@@ -132,10 +79,10 @@ const Timeline = (() => {
         targets.forEach((list) => {
             let from = null;
             list.forEach((cue) => {
-                const on = switches(cue);
+                const on = Cues.switches(cue);
                 if (on && from === null) from = cue.time;
                 if (on === false && from !== null) {
-                    found.push({ lane: laneOf(cue), from, to: cue.time });
+                    found.push({ lane: cue.lane, from, to: cue.time });
                     from = null;
                 }
             });
@@ -169,21 +116,6 @@ const Timeline = (() => {
         return Number(seconds.toFixed(3));
     }
 
-    const isPlainWord = (text) => /^[^\s,"'[\]{}][^,"[\]{}]*$/.test(text) && readValue(text) === text;
-
-    function readValue(text) {
-        if (text === 'true') return true;
-        if (text === 'false') return false;
-        if (text === 'null') return null;
-        return text !== '' && Number.isFinite(Number(text)) ? Number(text) : text;
-    }
-
-    function formatValues(args) {
-        return (args || [])
-            .map((value) => (typeof value === 'string' && isPlainWord(value.trim()) && value === value.trim() ? value : JSON.stringify(value)))
-            .join(', ');
-    }
-
     /* 1, gallery-a, true  or, for anything unusual, JSON. */
     function parseValues(text) {
         const trimmed = text.trim();
@@ -193,12 +125,12 @@ const Timeline = (() => {
             const pieces = trimmed.match(/"(?:[^"\\]|\\.)*"|\[[^\]]*\]|\{[^}]*\}|[^,]+/g) || [];
             try {
                 return pieces.map((piece) => piece.trim()).filter(Boolean)
-                    .map((piece) => (/^["[{]/.test(piece) ? JSON.parse(piece) : readValue(piece)));
+                    .map((piece) => (/^["[{]/.test(piece) ? JSON.parse(piece) : Cues.readValue(piece)));
             } catch {
                 throw new Error('Those values cannot be read. Separate them with commas, like 1, gallery-a.');
             }
         }
-        return trimmed.split(',').map((piece) => readValue(piece.trim()));
+        return trimmed.split(',').map((piece) => Cues.readValue(piece.trim()));
     }
 
     function parseTarget(text) {
@@ -218,6 +150,24 @@ const Timeline = (() => {
         return value;
     }
 
+    function parseBox(text) {
+        const host = text.trim();
+        if (host && !/^(\d{1,3}\.){3}\d{1,3}$/.test(host)) throw new Error('Write the address of the box, like 192.168.1.60, or leave it empty.');
+        return host;
+    }
+
+    function parseLevels(text, channel) {
+        const levels = text.split(',').map((part) => parseWhole(part, 0, 255, 'A level'));
+        if (channel + levels.length > 513) throw new Error(`There are 512 channels, so at most ${513 - channel} levels fit here.`);
+        return levels;
+    }
+
+    function parseFade(text) {
+        const seconds = Number(text.trim().replace(',', '.') || 0);
+        if (!Number.isFinite(seconds) || seconds < 0 || seconds > 3600) throw new Error('A fade is a number of seconds, up to 3600.');
+        return seconds;
+    }
+
     /* ---------- Loading, saving, undo ---------- */
 
     function newId() {
@@ -227,11 +177,14 @@ const Timeline = (() => {
     }
 
     function adopt(response) {
+        knowsLayers = Array.isArray(response.layers);
         schedule = response;
+        schedule.layers = layers();
         schedule.cues = cues().map((cue) => ({ ...cue, id: cue.id || newId() }));
-        savedAs = fingerprint(cues());
+        Cues.sortIntoLayers(schedule.layers, schedule.cues);
+        savedAs = fingerprint(schedule);
         dirty = false;
-        if (!cueById(selectedId)) selectedId = null;
+        dropSelection();
     }
 
     async function load(deviceId) {
@@ -243,7 +196,7 @@ const Timeline = (() => {
         } catch (error) {
             // A failed refresh must not throw away the timeline on screen.
             if (schedule?.status !== 'ok' || leaderId !== deviceId) {
-                schedule = { status: 'error', message: error.message, cues: [] };
+                schedule = { status: 'error', message: error.message, layers: [], cues: [] };
             }
         } finally {
             leaderId = deviceId;
@@ -254,30 +207,40 @@ const Timeline = (() => {
         if (route.name === 'schedule') render();
     }
 
-    /* The same cue reads the same whatever order its parts were written in. */
-    function fingerprint(list) {
-        return JSON.stringify(list
-            .map((cue) => Object.keys(cue).sort().map((key) => [key, cue[key]]))
-            .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))));
+    /* The same cue reads the same whatever order its parts were written in.
+       Layers are in the order someone gave them, so theirs counts. */
+    function fingerprint(contents) {
+        const parts = (item) => JSON.stringify(Object.keys(item).sort().map((key) => [key, item[key]]));
+        return JSON.stringify([knowsLayers ? contents.layers.map(parts) : [], contents.cues.map(parts).sort()]);
+    }
+
+    /* Everything undo has to bring back. */
+    const snapshot = () => JSON.stringify({ layers: layers(), cues: cues() });
+
+    /* The open form may belong to something that is gone. */
+    function dropSelection() {
+        if (!cueById(selectedId)) selectedId = null;
+        if (!layerNamed(selectedLayer)) selectedLayer = null;
     }
 
     async function save() {
         if (!dirty || saving || !writable()) return;
         saving = true;
         refreshStatus();
-        const sent = JSON.parse(JSON.stringify(cues()));
+        const sent = JSON.parse(snapshot());
+        if (!knowsLayers) delete sent.layers;
         try {
-            await postJson('/api/schedule/save', { device_id: leaderId, cues: sent });
+            await postJson('/api/schedule/save', { device_id: leaderId, ...sent });
             // The leader fetches it by itself. Read it back before saying it is safe.
             let kept = false;
             for (let attempt = 0; attempt < 4 && !kept; attempt += 1) {
                 await new Promise((resolve) => { window.setTimeout(resolve, 500); });
                 const reply = await postJson('/api/schedule/request', { device_id: leaderId }).catch(() => null);
-                kept = Boolean(reply?.cues) && fingerprint(reply.cues) === fingerprint(sent);
+                kept = Boolean(reply?.cues) && fingerprint(reply) === fingerprint(sent);
             }
             if (!kept) throw new Error(`${screenName(deviceById(leaderId))} did not confirm it`);
             savedAs = fingerprint(sent);
-            dirty = fingerprint(cues()) !== savedAs;
+            dirty = fingerprint(schedule) !== savedAs;
             note = showIsPlaying()
                 ? 'Saved. The running show keeps its old cues until you stop it and play again.'
                 : 'Saved';
@@ -291,7 +254,7 @@ const Timeline = (() => {
 
     /* Call before every change, so it can be taken back. */
     function remember() {
-        undoSteps.push(JSON.stringify(cues()));
+        undoSteps.push(snapshot());
         if (undoSteps.length > UNDO_STEPS) undoSteps.shift();
         dirty = true;
         note = '';
@@ -300,10 +263,10 @@ const Timeline = (() => {
     function undo() {
         const previous = undoSteps.pop();
         if (!previous) return;
-        schedule.cues = JSON.parse(previous);
-        dirty = fingerprint(cues()) !== savedAs;
+        Object.assign(schedule, JSON.parse(previous));
+        dirty = fingerprint(schedule) !== savedAs;
         note = '';
-        if (!cueById(selectedId)) selectedId = null;
+        dropSelection();
         renderSide();
         renderLine();
     }
@@ -312,6 +275,7 @@ const Timeline = (() => {
 
     function select(id, focus = false) {
         selectedId = id && cueById(id) ? id : null;
+        selectedLayer = null;
         renderSide();
         renderLine();
         const cue = cueById(selectedId);
@@ -323,20 +287,19 @@ const Timeline = (() => {
         }
     }
 
-    function addCue(time = playhead, lane = null) {
+    function addCue(time = playhead, name = null) {
         if (!writable()) return;
+        const layer = layerNamed(name ?? cueById(selectedId)?.lane ?? selectedLayer) || layers()[0];
+        if (!layer) {
+            addLayer();
+            return;
+        }
         remember();
-        const list = cues();
-        const likeThis = lane
-            ? list.filter((cue) => laneOf(cue) === lane).sort((a, b) => Math.abs(a.time - time) - Math.abs(b.time - time))[0]
-            : cueById(selectedId) || list[list.length - 1];
-        const { description, ...message } = likeThis
-            || { protocol: 'osc', host: '127.0.0.1', port: 9000, address: '/lights/scene', args: [1] };
-        const cue = { ...message, id: newId(), label: '', time: Number(clamp(time, 0, length).toFixed(3)) };
-        list.push(cue);
-        selectedId = cue.id;
-        renderSide();
-        renderLine();
+        const at = Number(clamp(time, 0, length).toFixed(3));
+        const cue = { ...Cues.nextCommand(layer, cues(), at), id: newId(), label: '', time: at, lane: layer.name };
+        cues().push(cue);
+        freshId = cue.id;
+        select(cue.id);
         find('[data-tl-field="label"]')?.focus({ preventScroll: true });
     }
 
@@ -351,71 +314,168 @@ const Timeline = (() => {
         lineEl().focus({ preventScroll: true });
     }
 
-    function setKind(cue, kind) {
-        const { id, time, label, lane } = cue;
-        Object.keys(cue).forEach((key) => delete cue[key]);
-        const note = { channel: 1, note: 60 };
-        Object.assign(cue, { id, time, label: label || '' }, lane ? { lane } : {}, {
-            osc: { protocol: 'osc', host: '127.0.0.1', port: 9000, address: '/lights/scene', args: [1] },
-            note_on: { type: 'note_on', ...note, velocity: 127 },
-            note_off: { type: 'note_off', ...note, velocity: 0 },
-            control_change: { type: 'control_change', channel: 1, control: 20, value: 127 },
-        }[kind]);
+    function moveToLayer(cue, name) {
+        const layer = layerNamed(name);
+        // A new cue has no command of its own yet. It gets one that fits its layer.
+        if (cue.id === freshId) setCommand(cue, Cues.nextCommand(layer, cues(), cue.time));
+        // On stays on and off stays off, said in the language of that layer.
+        else if (layer.protocol !== Cues.protocolOf(cue)) setCommand(cue, Cues.switchCommand(layer, cues(), Cues.switches(cue) !== false));
+        else Cues.connect(layer, cue);
+        cue.lane = name;
     }
 
-    const FIELDS = {
+    /* Replace what a cue sends, and keep the rest of it. */
+    function setCommand(cue, command) {
+        const { id, time, label, description, lane } = cue;
+        Object.keys(cue).forEach((key) => delete cue[key]);
+        Object.assign(cue, { id, time, label: label || description || '', lane }, command);
+    }
+
+    const CUE_FIELDS = {
         label: (cue, text) => { cue.label = text.trim(); },
         time: (cue, text) => { cue.time = parseMoment(text); },
-        lane: (cue, text) => {
-            const name = text.trim().slice(0, 60);
-            if (name && name !== guessLane(cue)) cue.lane = name;
-            else delete cue.lane;
-        },
+        lane: moveToLayer,
         address: (cue, text) => {
             const address = text.trim();
             if (!address.startsWith('/') || address.length > 255) throw new Error('An OSC message starts with a slash, like /lights/scene.');
             cue.address = address;
         },
         args: (cue, text) => { cue.args = parseValues(text); },
-        target: (cue, text) => { Object.assign(cue, parseTarget(text)); },
+        command: (cue, type) => { setCommand(cue, Cues.connect(layerNamed(cue.lane), Cues.midi(type, cue.note ?? cue.control))); },
         note: (cue, text) => { cue.note = parseWhole(text, 0, 127, 'A note'); },
         velocity: (cue, text) => { cue.velocity = parseWhole(text, 1, 127, 'Strength'); },
         control: (cue, text) => { cue.control = parseWhole(text, 0, 127, 'A control'); },
         value: (cue, text) => { cue.value = parseWhole(text, 0, 127, 'A value'); },
-        channel: (cue, text) => { cue.channel = parseWhole(text, 1, 16, 'A channel'); },
+        values: (cue, text) => { cue.values = parseLevels(text, cue.channel); },
+        fade: (cue, text) => { cue.fade = parseFade(text); },
     };
+
+    /* ---------- Changing layers ---------- */
+
+    function selectLayer(name) {
+        selectedId = null;
+        selectedLayer = layerNamed(name) ? name : null;
+        renderSide();
+        renderLine();
+    }
+
+    function addLayer() {
+        if (!writable()) return;
+        remember();
+        const protocol = layers().at(-1)?.protocol || 'osc';
+        const layer = { name: Cues.freeName(layers(), 'New layer'), protocol, ...Cues.newConnection(layers(), protocol) };
+        layers().push(layer);
+        selectLayer(layer.name);
+        const title = find('[data-tl-field="name"]');
+        title.scrollIntoView({ block: 'nearest' });
+        title.focus({ preventScroll: true });
+        title.select();
+    }
+
+    function deleteLayer() {
+        const layer = layerNamed(selectedLayer);
+        if (!layer || !writable()) return;
+        remember();
+        const count = cuesOn(layer.name).length;
+        schedule.layers = layers().filter((other) => other !== layer);
+        schedule.cues = cues().filter((cue) => cue.lane !== layer.name);
+        selectLayer(null);
+        lineEl().focus({ preventScroll: true });
+        toast(`Deleted ${layer.name}${count ? ` and its ${count === 1 ? 'cue' : `${count} cues`}` : ''}. Undo brings it back.`);
+    }
+
+    function moveLayer(by) {
+        const list = layers();
+        const from = list.findIndex((layer) => layer.name === selectedLayer);
+        if (from < 0 || !list[from + by] || !writable()) return;
+        remember();
+        list.splice(from + by, 0, ...list.splice(from, 1));
+        renderLine();
+    }
+
+    function muteLayer() {
+        const layer = layerNamed(selectedLayer);
+        if (!layer || !writable()) return;
+        remember();
+        if (layer.muted) delete layer.muted;
+        else layer.muted = true;
+        renderLine();
+    }
+
+    /* Change a layer, and with it every cue on it. */
+    function connectLayer(layer, changes) {
+        Object.assign(layer, changes);
+        cuesOn(layer.name).forEach((cue) => Cues.connect(layer, cue));
+    }
+
+    function setProtocol(layer, protocol) {
+        if (protocol === layer.protocol) return;
+        const own = cuesOn(layer.name);
+        const { name, muted } = layer;
+        const connection = Cues.newConnection(layers().filter((other) => other !== layer), protocol);
+        Object.keys(layer).forEach((key) => delete layer[key]);
+        Object.assign(layer, { name, protocol }, muted ? { muted } : {}, connection);
+        own.forEach((cue) => setCommand(cue, Cues.command(layer, Cues.switches(cue) !== false)));
+    }
+
+    const LAYER_FIELDS = {
+        name: (layer, text) => {
+            const name = text.trim();
+            if (!name) throw new Error('A layer needs a name.');
+            if (layers().some((other) => other !== layer && other.name === name)) throw new Error(`There is already a layer called ${name}.`);
+            cuesOn(layer.name).forEach((cue) => { cue.lane = name; });
+            layer.name = name;
+            selectedLayer = name;
+        },
+        protocol: setProtocol,
+        target: (layer, text) => connectLayer(layer, parseTarget(text)),
+        midi: (layer, text) => connectLayer(layer, { channel: parseWhole(text, 1, 16, 'A channel') }),
+        dmx: (layer, text) => {
+            const channel = parseWhole(text, 1, 512, 'A channel');
+            const widest = Math.max(1, ...cuesOn(layer.name).map((cue) => cue.values.length));
+            if (channel + widest > 513) throw new Error(`Its cues set ${widest} channels, so it can start at ${513 - widest} at most.`);
+            connectLayer(layer, { channel });
+        },
+        universe: (layer, text) => connectLayer(layer, { universe: parseWhole(text, 0, 32767, 'A universe') }),
+        box: (layer, text) => connectLayer(layer, { host: parseBox(text) }),
+    };
+
+    /* ---------- Forms ---------- */
 
     /* finished: the person has left the field, so a value that cannot be read is
        now worth mentioning. */
     function editField(input, finished) {
-        const cue = cueById(selectedId);
+        const item = cueById(selectedId) || layerNamed(selectedLayer);
         const name = input.dataset.tlField;
-        if (!cue || !writable()) return;
+        if (!item || !writable()) return;
+        // Only names follow along letter by letter.
+        if (!finished && !['label', 'name'].includes(name)) return;
         const error = find('[data-tl-error]');
-        const before = JSON.stringify(cues());
-        // Only the name follows along letter by letter.
-        if (!finished && name !== 'label') return;
+        const before = snapshot();
         try {
-            if (name === 'kind') setKind(cue, input.value);
-            else FIELDS[name](cue, input.value);
+            (selectedId ? CUE_FIELDS : LAYER_FIELDS)[name](item, input.value);
             error.textContent = '';
             input.removeAttribute('aria-invalid');
         } catch (problem) {
+            if (!finished) return;
             error.textContent = problem.message;
             input.setAttribute('aria-invalid', 'true');
             return;
         }
-        if (JSON.stringify(cues()) !== before) {
+        if (snapshot() !== before) {
+            if (!['label', 'time', 'lane'].includes(name)) freshId = null;
             // One undo step per visit to a field, not one per letter.
-            if (editedField !== `${cue.id}/${name}`) {
+            const visit = `${selectedId}/${name}`;
+            if (editedField !== visit) {
                 undoSteps.push(before);
-                editedField = `${cue.id}/${name}`;
+                editedField = visit;
             }
             dirty = true;
             note = '';
-            if (name === 'kind') {
+            if (['command', 'lane', 'protocol'].includes(name)) {
+                // Other choices, other fields.
                 renderSide();
-                find('[data-tl-field="kind"]')?.focus();
+                find(`[data-tl-field="${name}"]${name === 'protocol' ? ':checked' : ''}`)?.focus({ preventScroll: true });
             }
             renderLine();
             refreshForm();
@@ -425,12 +485,16 @@ const Timeline = (() => {
 
     async function tryCue() {
         const cue = cueById(selectedId);
+        const button = find('[data-tl="try"]');
         if (!cue) return;
+        button.disabled = true;
         try {
             await postJson('/api/schedule/test', { device_id: leaderId, cue });
-            toast(`Sent to ${cue.host}.`);
+            toast(`Sent: ${Cues.message(cue)}`);
         } catch (error) {
             toast(`Not sent: ${error.message}`, 'error');
+        } finally {
+            button.disabled = false;
         }
     }
 
@@ -456,7 +520,7 @@ const Timeline = (() => {
         return steps.find((step) => step * scale() >= 72) || 7200;
     }
 
-    /* A second when the whole film shows, finer when zoomed in. */
+    /* A second when the whole video shows, finer when zoomed in. */
     const snapStep = () => Math.min(1, tickStep() / 10);
 
     function snap(time, exact) {
@@ -513,7 +577,7 @@ const Timeline = (() => {
         `;
     }
 
-    /* The film of the chosen screen, if this computer has a copy. */
+    /* The video of the chosen screen, if this computer has a copy. */
     function pictureFile() {
         const file = screen()?.video_file;
         return (state.leader_media || []).find((item) => item.name === file) || null;
@@ -521,9 +585,9 @@ const Timeline = (() => {
 
     function measureLength() {
         const source = deviceById(leaderId);
-        const film = filmLength(source);
+        const video = videoLength(source);
         // The player and the file can disagree by a few milliseconds.
-        if (film) length = Math.abs(film - length) < 0.1 ? length : film;
+        if (video) length = Math.abs(video - length) < 0.1 ? length : video;
         else if (source) length = Math.max(60, ...cues().map((cue) => cue.time + 10));
         zoom = clamp(zoom, 1, maxZoom());
     }
@@ -572,7 +636,6 @@ const Timeline = (() => {
     function build() {
         const file = pictureFile();
         const list = screens();
-        const film = deviceById(leaderId)?.video_file;
         previewing = false;
         view.innerHTML = `
             <section class="tl" data-tl-root>
@@ -596,7 +659,7 @@ const Timeline = (() => {
                             <video data-tl-video muted loop playsinline preload="auto" tabindex="-1"
                                    poster="${esc(thumbnailUrl(screen()))}"
                                    src="/api/media/download?filename=${encodeURIComponent(file.name)}"></video>
-                        ` : '<p>No picture: this computer has no copy of the film.</p>'}
+                        ` : '<p>No picture: this computer has no copy of the video.</p>'}
                         <div class="tl-picture-controls">
                             <button class="btn" type="button" data-tl="preview" ${file ? '' : 'hidden'}></button>
                             <button class="btn" type="button" data-tl="follow" hidden>Back to the show</button>
@@ -606,7 +669,7 @@ const Timeline = (() => {
                 </div>
 
                 <div class="tl-tools">
-                    <button class="btn btn-primary" type="button" data-tl="add" ${writable() ? '' : 'disabled'}>Add a cue</button>
+                    <button class="btn btn-primary" type="button" data-tl="add" ${writable() ? '' : 'disabled'}></button>
                     <p class="tl-note" data-tl-note role="status"></p>
                     <button class="btn" type="button" data-tl="undo">Undo</button>
                     <button class="btn tl-save" type="button" data-tl="save">Save</button>
@@ -615,10 +678,10 @@ const Timeline = (() => {
                 <div class="tl-transport">
                     <div class="tl-left">
                         <button class="tl-play" type="button" data-tl="play"></button>
-                        <div class="tl-lane-names" data-tl-lane-names></div>
+                        <div data-tl-lane-names></div>
                     </div>
                     <div class="tl-scroll" data-tl-scroll>
-                        <div class="tl-line" data-tl-line role="slider" tabindex="0" aria-label="Moment in the film"
+                        <div class="tl-line" data-tl-line role="slider" tabindex="0" aria-label="Moment in the video"
                              aria-valuemin="0" aria-valuemax="${esc(length)}">
                             <span class="tl-done" data-tl-done></span>
                             <span class="tl-now" data-tl-now></span>
@@ -631,14 +694,12 @@ const Timeline = (() => {
                 </div>
 
                 <div class="tl-foot">
-                    <p class="tl-film"><strong>${esc(filmTitle(film))}</strong><span>${filmLength(deviceById(leaderId)) ? esc(clock(length)) : 'Length unknown'}</span>
-                        <button class="tl-link" type="button" data-tl="films">Change film</button></p>
                     <p class="tl-hint adv" data-tl-hint></p>
                     <div class="tl-zoom" role="group" aria-label="Zoom">
                         <button class="btn" type="button" data-tl="zoom-out" aria-label="Zoom out">−</button>
                         <input type="range" min="0" max="100" value="0" data-tl-zoom aria-label="Zoom">
                         <button class="btn" type="button" data-tl="zoom-in" aria-label="Zoom in">+</button>
-                        <button class="btn" type="button" data-tl="zoom-fit">Whole film</button>
+                        <button class="btn" type="button" data-tl="zoom-fit">Whole video</button>
                     </div>
                 </div>
             </section>
@@ -649,13 +710,14 @@ const Timeline = (() => {
         renderLine();
     }
 
-    /* Beside the picture: the chosen cue, or else the chosen screen. */
+    /* Beside the picture: the chosen cue or layer, or else the chosen screen. */
     function renderSide() {
         const side = find('[data-tl-side]');
         if (!side) return;
         editedField = null;
         const cue = cueById(selectedId);
-        side.innerHTML = cue ? cueFormHtml(cue) : `
+        const layer = layerNamed(selectedLayer);
+        side.innerHTML = cue ? cueFormHtml(cue) : layer ? layerFormHtml(layer) : `
             <h2 class="tl-title">${esc(screenName(screen()))}</h2>
             <p class="tl-sentence" data-tl-sentence></p>
             <dl class="tl-facts adv" data-tl-facts></dl>
@@ -673,59 +735,122 @@ const Timeline = (() => {
         `;
     }
 
+    const whole = { extra: 'inputmode="numeric"' };
+
+    function choice(name, label, options, chosen) {
+        return `
+            <div class="tl-field">
+                <label for="tl-${name}">${esc(label)}</label>
+                <select id="tl-${name}" data-tl-field="${name}" ${writable() ? '' : 'disabled'}>
+                    ${options.map(([value, text]) => `<option value="${esc(value)}" ${value === chosen ? 'selected' : ''}>${esc(text)}</option>`).join('')}
+                </select>
+            </div>
+        `;
+    }
+
+    const titleField = (name, label, value, placeholder) => `
+        <input class="tl-title" type="text" data-tl-field="${name}" aria-label="${label}" autocomplete="off" maxlength="${name === 'name' ? 56 : 80}"
+               placeholder="${esc(placeholder)}" value="${esc(value)}" ${writable() ? '' : 'disabled'}>
+    `;
+
+    /* Only the command. Where it goes belongs to the layer. */
+    function commandFields(cue) {
+        switch (Cues.protocolOf(cue)) {
+            case 'osc': return field('address', 'Message', cue.address || '', { extra: 'placeholder="/lights/scene"' })
+                + field('args', 'Values', Cues.formatValues(cue.args), { extra: 'placeholder="1"' });
+            case 'dmx': return field('values', 'Level, 0 to 255', cue.values.join(', '), whole)
+                + field('fade', 'Fade, in seconds', cue.fade || 0, { extra: 'inputmode="decimal"' });
+            default:
+        }
+        const command = Cues.midiCommand(cue);
+        return choice('command', 'Command', Object.entries(Cues.MIDI_COMMANDS), command) + {
+            note_on: () => field('note', 'Note', cue.note, whole) + field('velocity', 'Strength', cue.velocity ?? 127, whole),
+            note_off: () => field('note', 'Note', cue.note, whole),
+            control_change: () => field('control', 'Control', cue.control, whole) + field('value', 'Value', cue.value, whole),
+        }[command]();
+    }
+
     function cueFormHtml(cue) {
-        const kind = kindOf(cue);
-        const number = 'inputmode="numeric"';
-        const fields = {
-            osc: () => field('target', 'Send to', `${cue.host}:${cue.port}`)
-                + field('address', 'Message', cue.address || '', { extra: 'placeholder="/lights/scene"' })
-                + field('args', 'Values', formatValues(cue.args), { extra: 'placeholder="1"' }),
-            note_on: () => field('note', 'Note', cue.note, { extra: number })
-                + field('velocity', 'Strength', cue.velocity ?? 127, { extra: number })
-                + field('channel', 'Channel', cue.channel ?? 1, { adv: true, extra: number }),
-            note_off: () => field('note', 'Note', cue.note, { extra: number })
-                + field('channel', 'Channel', cue.channel ?? 1, { adv: true, extra: number }),
-            control_change: () => field('control', 'Control', cue.control, { extra: number })
-                + field('value', 'Value', cue.value, { extra: number })
-                + field('channel', 'Channel', cue.channel ?? 1, { adv: true, extra: number }),
-        }[kind];
         const off = writable() ? '' : 'disabled';
+        const canTry = Cues.protocolOf(cue) !== 'osc' || schedule.osc_enabled;
         return `
             <h2 class="sr-only">Cue</h2>
-            <input class="tl-title" type="text" data-tl-field="label" aria-label="Name of this cue" autocomplete="off"
-                   maxlength="80" placeholder="Name this cue" value="${esc(cue.label || cue.description || '')}" ${off}>
+            ${titleField('label', 'Name of this cue', cue.label || cue.description || '', Cues.autoName(cue))}
             <div class="tl-form">
                 ${field('time', 'Time', formatMoment(cue.time))}
-                ${field('lane', 'What it controls', cue.lane || '', { extra: `list="tl-lanes-known" placeholder="${esc(guessLane(cue))}"` })}
-                <datalist id="tl-lanes-known">${laneNames().map((name) => `<option value="${esc(name)}"></option>`).join('')}</datalist>
-                <div class="tl-field ${kind === 'osc' ? '' : 'is-wide'}">
-                    <label for="tl-kind">What it sends</label>
-                    <select id="tl-kind" data-tl-field="kind" ${off}>
-                        ${Object.entries(KINDS).map(([value, label]) => `<option value="${value}" ${value === kind ? 'selected' : ''}>${label}</option>`).join('')}
-                    </select>
-                </div>
-                ${fields ? fields() : ''}
+                ${choice('lane', 'Layer', layers().map((layer) => [layer.name, layer.name]), cue.lane)}
+                ${commandFields(cue)}
             </div>
             <p class="tl-help" data-tl-help></p>
             <p class="tl-error" data-tl-error role="alert"></p>
             <div class="tl-form-actions">
-                <button class="btn" type="button" data-tl="try" ${kind === 'osc' ? '' : 'hidden'} ${schedule.osc_enabled ? off : 'disabled'}>Try it now</button>
+                <button class="btn" type="button" data-tl="try" ${canTry ? off : 'disabled'}>Try it now</button>
                 <button class="btn btn-danger" type="button" data-tl="delete" ${off}>Delete</button>
                 <button class="btn btn-ghost" type="button" data-tl="done">Done</button>
             </div>
         `;
     }
 
-    /* What follows from the other fields: hints, and the guessed lane. */
+    const connectionFields = {
+        osc: (layer) => field('target', 'Send to', `${layer.host}:${layer.port}`),
+        midi: (layer) => field('midi', 'MIDI channel', layer.channel, whole),
+        dmx: (layer) => field('dmx', 'DMX channel', layer.channel, whole)
+            + field('box', 'Address of the box', layer.host, { extra: 'placeholder="Every box"' })
+            + field('universe', 'Universe', layer.universe, { adv: true, ...whole }),
+    };
+
+    function layerFormHtml(layer) {
+        const off = writable() ? '' : 'disabled';
+        return `
+            <h2 class="sr-only">Layer</h2>
+            ${titleField('name', 'Name of this layer', layer.name, 'Name this layer')}
+            <fieldset class="tl-kinds">
+                <legend>What it sends</legend>
+                ${Object.entries(Cues.PROTOCOLS).map(([value, { name, help }]) => {
+                    const missing = value === 'dmx' && !knowsLayers;
+                    return `
+                        <label>
+                            <input type="radio" name="tl-protocol" value="${value}" data-tl-field="protocol"
+                                   ${value === layer.protocol ? 'checked' : ''} ${missing ? 'disabled' : off}>
+                            <strong>${name}</strong>
+                            <span>${missing ? 'Needs a kSync update on this screen.' : help}</span>
+                        </label>
+                    `;
+                }).join('')}
+            </fieldset>
+            <div class="tl-form">${connectionFields[layer.protocol](layer)}</div>
+            <p class="tl-help" data-tl-help></p>
+            <p class="tl-error" data-tl-error role="alert"></p>
+            <div class="tl-form-actions">
+                <button class="btn" type="button" data-tl="mute" ${knowsLayers ? '' : 'hidden'} ${off}></button>
+                <button class="btn btn-danger" type="button" data-tl="delete-layer" ${off}>Delete</button>
+                <button class="btn btn-ghost" type="button" data-tl="done">Done</button>
+                <span class="tl-order">
+                    <button class="btn" type="button" data-tl="layer-up" aria-label="Move this layer up">${ARROW_UP}</button>
+                    <button class="btn" type="button" data-tl="layer-down" aria-label="Move this layer down">${ARROW_DOWN}</button>
+                </span>
+            </div>
+        `;
+    }
+
+    /* What follows from the other fields. */
     function refreshForm() {
         const cue = cueById(selectedId);
-        if (!cue) return;
-        find('[data-tl-field="lane"]')?.setAttribute('placeholder', guessLane(cue));
-        setText('[data-tl-help]', ['127.0.0.1', 'localhost'].includes(cue.host)
-            ? '127.0.0.1 is the kSync box itself. For a light desk or another computer, write its address.'
-            : cue.note >= 60 && cue.note <= 71 ? `Note ${cue.note} is output ${cue.note - 59} on the relay box.` : '');
-        const time = find('[data-tl-field="time"]');
-        if (time && document.activeElement !== time) time.value = formatMoment(cue.time);
+        const layer = layerNamed(selectedLayer);
+        if (cue) {
+            find('[data-tl-field="label"]')?.setAttribute('placeholder', Cues.autoName(cue));
+            setText('[data-tl-help]', cue.protocol === 'dmx' ? '0 is off, 255 is full. For a lamp with colours, write one level per channel, like 255, 0, 0.'
+                : cue.note >= 60 && cue.note <= 71 ? `Note ${cue.note} is output ${cue.note - 59} on the relay box.` : '');
+            const time = find('[data-tl-field="time"]');
+            if (time && document.activeElement !== time) time.value = formatMoment(cue.time);
+        } else if (layer) {
+            setText('[data-tl-help]', ['127.0.0.1', 'localhost'].includes(layer.host)
+                ? '127.0.0.1 is the kSync box itself. For another computer or desk, write its address.' : '');
+            setText('[data-tl="mute"]', layer.muted ? 'Unmute' : 'Mute');
+            const at = layers().indexOf(layer);
+            find('[data-tl="layer-up"]').disabled = !writable() || at === 0;
+            find('[data-tl="layer-down"]').disabled = !writable() || at === layers().length - 1;
+        }
     }
 
     /* Cues and lanes. Rebuilt after every change to them, never by a poll. */
@@ -734,35 +859,48 @@ const Timeline = (() => {
         if (!holder) return;
         const focused = document.activeElement?.closest?.('[data-tl-cue]');
         const focusKey = focused && [focused.dataset.tlCue, focused.classList.contains('tl-mark')];
+        const focusedLayer = document.activeElement?.closest?.('[data-tl-lane-names] [data-name]')?.dataset.name;
         const shown = cues().filter((cue) => cue.time <= length).sort((a, b) => a.time - b.time);
 
         holder.innerHTML = shown.map((cue) => `
-            <button type="button" class="tl-cue ${cue.id === selectedId ? 'is-selected' : ''}" data-tl-cue="${esc(cue.id)}"
-                    aria-label="${esc(`${cueName(cue)} at ${formatMoment(cue.time)}`)}" aria-pressed="${cue.id === selectedId}">
+            <button type="button" class="tl-cue ${cue.id === selectedId ? 'is-selected' : ''} ${layerNamed(cue.lane)?.muted ? 'is-muted' : ''}" data-tl-cue="${esc(cue.id)}"
+                    aria-label="${esc(`${Cues.name(cue)} at ${formatMoment(cue.time)}`)}" aria-pressed="${cue.id === selectedId}">
                 <span class="tl-stop"></span>
-                <span class="tl-label"><strong>${esc(cueName(cue))}</strong><small><time>${esc(formatMoment(cue.time))}</time>
-                    ${cue.label ? `<span class="adv">${esc(messageText(cue))}</span>` : ''}</small></span>
+                <span class="tl-label"><strong>${esc(Cues.name(cue))}</strong><small><time>${esc(formatMoment(cue.time))}</time>
+                    ${cue.label ? `<span class="adv">${esc(Cues.message(cue))}</span>` : ''}</small></span>
             </button>
         `).join('');
 
-        const names = laneNames();
-        find('[data-tl-lane-names]').innerHTML = names
-            .map((name) => `<div class="tl-lane-name" data-lane="${esc(name)}" title="${esc(name)}"><span>${esc(name)}</span></div>`).join('')
-            + '<div class="tl-lane-name adv" data-tl-drift-name hidden><span>Drift</span></div>';
-        find('[data-tl-lanes]').innerHTML = names.map((name) => `
-            <div class="tl-lane" data-lane="${esc(name)}">
+        const list = layers();
+        const off = writable() ? '' : 'disabled';
+        find('[data-tl-lane-names]').innerHTML = list.map(({ name, muted }) => `
+            <div class="tl-lane-name ${muted ? 'is-muted' : ''}" data-lane="${esc(name)}">
+                <button type="button" class="tl-layer" data-tl="layer" data-name="${esc(name)}" aria-pressed="${name === selectedLayer}"
+                        title="${esc(`Change ${name}`)}"><span>${esc(name)}</span>${muted ? '<small>Muted</small>' : ''}</button>
+                <button type="button" class="tl-plus" data-tl="add-to" data-name="${esc(name)}" ${off}
+                        aria-label="${esc(`Add a cue to ${name}`)}" title="${esc(`Add a cue to ${name}`)}">${PLUS}</button>
+            </div>
+        `).join('') + `
+            <div class="tl-lane-name adv" data-tl-drift-name hidden><span>Drift</span></div>
+            <button type="button" class="tl-new-layer" data-tl="add-layer" ${list.length ? off : 'hidden'}>${PLUS}Add a layer</button>
+        `;
+        find('[data-tl-lanes]').innerHTML = list.map(({ name, muted }) => `
+            <div class="tl-lane ${muted ? 'is-muted' : ''} ${name === selectedLayer ? 'is-selected' : ''}" data-lane="${esc(name)}">
                 <div data-tl-spans></div>
-                ${shown.filter((cue) => laneOf(cue) === name).map((cue) => `
+                ${shown.filter((cue) => cue.lane === name).map((cue) => `
                     <button type="button" class="tl-mark ${cue.id === selectedId ? 'is-selected' : ''}" data-tl-cue="${esc(cue.id)}" tabindex="-1"
-                            title="${esc(`${formatMoment(cue.time)}  ${cueName(cue)}`)}" aria-label="${esc(`${name}: ${cueName(cue)} at ${formatMoment(cue.time)}`)}"></button>
+                            title="${esc(`${formatMoment(cue.time)}  ${Cues.name(cue)}`)}" aria-label="${esc(`${name}: ${Cues.name(cue)} at ${formatMoment(cue.time)}`)}"></button>
                 `).join('')}
             </div>
         `).join('') + `
             <div class="tl-lane tl-drift adv" data-tl-drift hidden>
                 <svg role="img" aria-label="How far this screen was from the others" viewBox="0 0 1000 34" preserveAspectRatio="none"><path data-tl-drift-path></path></svg>
             </div>
-            ${names.length ? '' : '<p class="tl-empty">Everything the film switches on and off appears here. Move the line to a moment and add a cue.</p>'}
+            ${list.length ? '' : `<p class="tl-empty">Add a layer for each thing this video should control: a lamp, a motor, a fog machine,
+                a sound, another computer. Then choose the moments.</p>`}
         `;
+        setText('.tl-tools [data-tl="add"]', list.length ? 'Add a cue' : 'Add a layer');
+        if (focusedLayer) find(`.tl-layer[data-name="${CSS.escape(focusedLayer)}"]`)?.focus({ preventScroll: true });
         if (focusKey) find(`[data-tl-cue="${CSS.escape(focusKey[0])}"]${focusKey[1] ? '.tl-mark' : '.tl-cue'}`)?.focus({ preventScroll: true });
         place();
         refresh();
@@ -865,11 +1003,11 @@ const Timeline = (() => {
     function sentence(device) {
         if (!device.online) return 'Not answering. Check its power and network cable.';
         const count = cues().filter((cue) => cue.time <= length).length;
-        const film = filmTitle(device.video_file);
+        const video = videoTitle(device.video_file);
         const playing = showIsPlaying();
-        const start = playing === null ? `${film}.` : playing ? `Playing ${film}.` : `Ready to play ${film}.`;
+        const start = playing === null ? `${video}.` : playing ? `Playing ${video}.` : `Ready to play ${video}.`;
         if (roleKey(device.role) === 'leader') {
-            return `${start} ${count === 0 ? 'Nothing is switched on or off yet.' : `${count === 1 ? 'One cue runs' : `${count} cues run`} along with it.`}`;
+            return `${start} ${count === 0 ? 'No cues yet.' : `${count === 1 ? 'One cue runs' : `${count} cues run`} along with it.`}`;
         }
         return `${start} ${isDrifting(device) ? 'Catching up with the other screens.' : 'In sync with the other screens.'}`;
     }
@@ -883,7 +1021,7 @@ const Timeline = (() => {
             !source?.online && `${screenName(source)} is not answering.${dirty ? ' Your changes wait here until it is back.' : ''}`,
             !writable() && 'This timeline comes from the USB stick, so it can only be changed there.',
             !schedule.osc_enabled && cues().some((cue) => cue.protocol === 'osc') && `${screenName(source)} cannot send OSC messages. It needs a kSync update.`,
-            late > 0 && `${late === 1 ? 'One cue comes' : `${late} cues come`} after the film has ended and never ${late === 1 ? 'plays' : 'play'}.`,
+            late > 0 && `${late === 1 ? 'One cue comes' : `${late} cues come`} after the video has ended and never ${late === 1 ? 'plays' : 'play'}.`,
         ].filter(Boolean);
         setText('[data-tl-note]', [...problems, saving ? 'Saving' : dirty ? 'Not saved yet' : note].filter(Boolean).join(' '));
         undoButton.hidden = !undoSteps.length;
@@ -956,7 +1094,7 @@ const Timeline = (() => {
         pictureLinked = false;
         if (!video) return;
         video.addEventListener('loadedmetadata', () => {
-            // A copy with another length is another film. Moving it would show
+            // A copy with another length is another video. Moving it would show
             // the wrong moment for every cue.
             pictureLinked = Math.abs(video.duration - length) < 0.25;
             find('[data-tl="preview"]').hidden = !pictureLinked;
@@ -980,7 +1118,7 @@ const Timeline = (() => {
         if (previewing && video) video.currentTime = playhead;
     }
 
-    /* Drift is measured by the screen every two seconds. Keep one pass of the film. */
+    /* Drift is measured by the screen every two seconds. Keep one pass of the video. */
     function collectDrift() {
         const at = livePosition();
         if (at === null) return;
@@ -1187,16 +1325,19 @@ const Timeline = (() => {
             preview: togglePreview,
             follow,
             add: () => addCue(),
+            'add-to': () => addCue(playhead, button.dataset.name),
+            'add-layer': addLayer,
+            layer: () => selectLayer(button.dataset.name === selectedLayer ? null : button.dataset.name),
+            'layer-up': () => moveLayer(-1),
+            'layer-down': () => moveLayer(1),
+            mute: muteLayer,
+            'delete-layer': deleteLayer,
             undo,
             save,
             try: tryCue,
             delete: () => deleteCue(),
             done: () => select(null),
             reload: () => { schedule = null; builtKey = ''; render(); },
-            films: () => {
-                window.addEventListener('hashchange', () => openMediaPicker(leaderId), { once: true });
-                window.location.hash = '#/';
-            },
             'zoom-in': () => setZoom(zoom * 1.5),
             'zoom-out': () => setZoom(zoom / 1.5),
             'zoom-fit': () => setZoom(1),
@@ -1216,7 +1357,7 @@ const Timeline = (() => {
         const typing = ['INPUT', 'SELECT', 'TEXTAREA'].includes(event.target.tagName);
         if (event.key === 'Escape') {
             if (drag) cancelDrag();
-            else if (selectedId) select(null);
+            else if (selectedId || selectedLayer) select(null);
         } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z' && !event.shiftKey && !typing) {
             event.preventDefault();
             undo();
