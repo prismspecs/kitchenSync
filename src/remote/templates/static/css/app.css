@@ -703,6 +703,96 @@ body[data-route="grid"] .view {
     margin: 0;
 }
 
+/* ---------- Several displays on one computer ---------- */
+
+/* Films side by side, in the order the displays are plugged in. */
+.split-picture {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 3px;
+    aspect-ratio: 16 / 9;
+    overflow: hidden;
+}
+
+.split-picture > span {
+    overflow: hidden;
+    background: var(--surface-3);
+}
+
+.split-picture img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.card-thumb.split-picture {
+    background: var(--surface);
+}
+
+.display-hint {
+    margin-bottom: 10px;
+    color: var(--muted);
+}
+
+.display-picker {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+    gap: 14px;
+    max-width: 640px;
+    margin-bottom: 18px;
+}
+
+.display-picker ~ .media-list {
+    border-top: 1px solid var(--line);
+}
+
+.display-option {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--ink);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.display-option .split-picture {
+    width: 100%;
+    margin-bottom: 6px;
+    border-radius: 4px;
+}
+
+.display-option:hover .split-picture {
+    outline: 2px solid var(--line-strong);
+    outline-offset: 2px;
+}
+
+.display-option[aria-pressed="true"] .split-picture {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+.display-name {
+    line-height: 1.25;
+    overflow-wrap: anywhere;
+}
+
+.display-option[aria-pressed="true"] .display-name {
+    font-weight: 600;
+}
+
+.display-note {
+    font-size: 13px;
+    line-height: 1.3;
+    color: var(--muted);
+}
+
 /* ---------- Films ---------- */
 
 .film-row {

@@ -362,6 +362,7 @@ async function refresh() {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         state = await response.json();
         stateReceivedAt = performance.now();
+        Displays.settle(state.devices || []);
         setConnection(true);
         autoRequestSnapshots();
         restoreActiveUploadsFromState();
@@ -588,6 +589,7 @@ function renderGrid() {
         device.pi_model,
         device.video_file,
         mediaEntry(device, device.video_file)?.mtime || '',
+        Displays.films(device),
         device.video_driver,
         device.is_optimized,
     ]));
@@ -680,6 +682,10 @@ function deviceCardHtml(device, isController = false, hasLeader = true) {
 }
 
 function renderThumbnail(device) {
+    // One picture per display, side by side as the visitor sees them.
+    if (Displays.hasOwnFilms(device)) {
+        return `<div class="card-thumb split-picture">${Displays.pictures(device, Displays.films(device))}</div>`;
+    }
     const url = thumbnailUrl(device);
     const empty = url ? '' : 'is-empty';
     return `
@@ -735,6 +741,7 @@ function renderDetail() {
         device.device_id,
         device.config?.updated_at || 0,
         mediaSignature,
+        JSON.stringify(device.displays || null),
         device.online ? 1 : 0,
         device.video_file || '',
         device.video_driver || '',
@@ -793,7 +800,7 @@ function renderDetail() {
 
             ${renderConfig(device, tab)}
             <section class="panel" data-panel="media" ${tab === 'media' ? '' : 'hidden'} role="tabpanel">
-                ${renderMedia(device)}
+                <div data-films-of="${esc(device.device_id)}">${renderMedia(device)}</div>
                 ${renderUpload(device)}
             </section>
             <section class="panel" data-panel="logs" ${tab === 'logs' ? '' : 'hidden'} role="tabpanel">
@@ -1315,7 +1322,7 @@ function renderConfig(device, tab) {
 function renderSettingsGroup(group, fields, values, device) {
     const body = group.cues
         ? renderCueOutputs(device)
-        : group.keys.filter((key) => fields.has(key)).map((key) => renderField(fields.get(key), values[key])).join('');
+        : group.keys.filter((key) => fields.has(key) && !(key === 'video_file' && Displays.isOffered(device))).map((key) => renderField(fields.get(key), values[key])).join('');
     if (!body) return '';
     return `
         <div class="settings-group">
@@ -1592,7 +1599,7 @@ function renderMediaSidebar() {
                     </div>
                     <button class="btn btn-ghost" type="button" data-action="close-media-picker">Close</button>
                 </div>
-                <div class="media-sidebar-body" data-picker-media></div>
+                <div class="media-sidebar-body" data-picker-media data-films-of="${esc(device.device_id)}"></div>
                 <div class="media-sidebar-upload" data-picker-upload></div>
             </aside>
         `);
@@ -1600,14 +1607,16 @@ function renderMediaSidebar() {
     }
 
     const media = isLocal(device) ? state.leader_media : device.media;
-    const key = JSON.stringify([device.device_id, device.online, device.video_file, media]);
+    const key = JSON.stringify([device.device_id, device.online, device.video_file, device.displays, media]);
     if (key !== mediaPickerKey) {
         mediaPickerKey = key;
         sidebar.querySelector('[data-picker-title]').textContent = `Films for ${device.label || device.device_id}`;
         sidebar.querySelector('[data-picker-current]').textContent = device.online
-            ? `Chosen: ${filmTitle(device.video_file)}`
+            ? Displays.chosenInWords(device)
             : 'This screen is not answering, so its film cannot be changed.';
-        sidebar.querySelector('[data-picker-media]').innerHTML = renderMedia(device);
+        const films = sidebar.querySelector('[data-picker-media]');
+        films.dataset.filmsOf = device.device_id;
+        films.innerHTML = renderMedia(device);
     }
     const upload = sidebar.querySelector('[data-picker-upload]');
     const panel = upload.querySelector('[data-upload-panel]');
@@ -1634,16 +1643,18 @@ function renderMedia(device) {
         </div>
     `;
 
+    const picker = Displays.pickerHtml(device);
     if (media == null) {
-        return `${toolbar}<div class="pending">Requesting file list…</div>`;
+        return `${picker}${toolbar}<div class="pending">Requesting file list…</div>`;
     }
 
     if (!media.length) {
-        return `${toolbar}<div class="media-empty">No films here yet. Add one below.</div>`;
+        return `${picker}${toolbar}<div class="media-empty">No films here yet. Add one below.</div>`;
     }
 
+    const chosen = Displays.currentFilm(device);
     const rows = media.map((item) => {
-        const current = item.name === device.video_file;
+        const current = item.name === chosen;
         const details = [
             item.name,
             fmtSize(item.size),
@@ -1675,10 +1686,40 @@ function renderMedia(device) {
         `;
     }).join('');
 
-    return `${toolbar}<div class="media-list">${rows}</div>`;
+    return `${picker}${toolbar}<div class="media-list">${rows}</div>`;
+}
+
+/* In the panel beside the screens and in the Films tab, wherever it is open. */
+function redrawFilms(deviceId) {
+    const device = deviceById(deviceId);
+    document.querySelectorAll('[data-films-of]').forEach((el) => {
+        if (device && el.dataset.filmsOf === deviceId) el.innerHTML = renderMedia(device);
+    });
+}
+
+function pickDisplay(deviceId, output) {
+    Displays.pick(deviceId, output);
+    redrawFilms(deviceId);
+    view.querySelector('.display-option[aria-pressed="true"]')?.focus();
+}
+
+async function chooseForDisplay(device, filename) {
+    try {
+        if (!await Displays.choose(device, filename)) return;
+        toast('The film starts in a few seconds.', 'ok');
+        render();
+        redrawFilms(device.device_id);
+    } catch (error) {
+        toast(`The film could not be chosen: ${error.message}`, 'error');
+    }
 }
 
 async function loadVideo(deviceId, filename) {
+    const device = deviceById(deviceId);
+    if (device && Displays.isOffered(device)) {
+        await chooseForDisplay(device, filename);
+        return;
+    }
     const isController = deviceId === LOCAL_DEVICE_ID;
     const prompt = isController
         ? `Use "${filename}" for the cluster and save it as this controller's video?`
@@ -1859,6 +1900,9 @@ document.addEventListener('click', (event) => {
             break;
         case 'config-defaults':
             resetConfig(deviceId);
+            break;
+        case 'pick-display':
+            pickDisplay(deviceId, actionEl.dataset.output);
             break;
         case 'load-video':
             loadVideo(deviceId, actionEl.dataset.file);

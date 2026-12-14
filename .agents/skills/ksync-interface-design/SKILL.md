@@ -65,6 +65,9 @@ References they chose, and what they liked in each:
 | 2026-12-14 | Films cannot be switched with one click in the editor, as in draft C, because that restarts the show. "Change film" leads to the films of the leader | Agent |
 | 2026-12-14 | The computer that runs kSync never asks for a password, so nothing changes for whoever sits there. Other devices are turned away until one is set, with the way to set it | Agent |
 | 2026-12-14 | The login looks like the idle screen: the name, the line, the blue stop | Agent |
+| 2026-12-14 | One computer with several displays can mirror or show different films, "easily configurable from our interface". One wide picture across displays is two films for now | Owner |
+| 2026-12-14 | No mode switch for that. In the films of a screen: pick a display or "Both displays", then its film. The picker exists only with more than one display | Agent |
+| 2026-12-14 | A screen with a film per display shows them side by side on its tile, left to right as plugged in | Agent |
 | 2026-12-14 | Light and dark both exist, following the system until the visitor picks one | Agent; owner unsure it matters |
 | 2026-12-14 | Simple speaks in words, Advanced adds the numbers. Advanced adds; it does not move things | Agent |
 
@@ -147,6 +150,7 @@ so a new config key is never hidden, but it deserves a place and plain words.
 | Say | Not |
 |---|---|
 | screen | node, device, collaborator |
+| display, by the name the monitor gives itself ("GRUNDIG TV") | output, connector, HDMI-A-0 (Advanced only) |
 | film | media, video file, asset |
 | Playing / Stopped | running, leading, system state |
 | Keeps time | leader |
@@ -188,6 +192,8 @@ It is wording for visitors, NOT a sync-quality claim; those come from instrument
   playhead can lag a seek by up to 10 s. A leader from before 2026-12-14 reports no
   position; then the line stays empty rather than showing a guess.
 - Thumbnails exist only for films this computer has a copy of.
+- Two identical TVs on one computer have the same name; only the socket tells them apart.
+- Choosing a film for one display restarts all displays of that computer, for about 5 s.
 - Pictures are this computer's copy of the film, not camera views of the screens.
 - "On" in a lane is what the timeline asked for. Nothing reports back whether the
   light really came on. The relay box also switches itself off after 5 s
@@ -205,7 +211,7 @@ It is wording for visitors, NOT a sync-quality claim; those come from instrument
 
 Serve the templates against a made-up `/api/state`. Do not test Play or Stop on a
 live controller: they reach real screens. Cover: one screen, 20+, none, one offline,
-no leader, controller unreachable, an older device (no `is_playing`, no
+no leader, two or three displays, controller unreachable, an older device (no `is_playing`, no
 `cue_outputs`), 390 px wide, light and dark.
 Confirm keyboard focus survives a poll (1.5 s). Bump `?v=N` in `index.html` for
 every changed stylesheet or script.
