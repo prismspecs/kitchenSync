@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<!-- Source of src/ui/assets/idle-screen.png, the picture a screen shows when no
+     film is playing. To change it: edit, open at 1920x1080 with a device scale of
+     2, and screenshot to that file (3840x2160). Black, so the room stays dark and
+     the edges vanish on screens that are not 16:9. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>kSync idle screen</title>
+<style>
+    @font-face { font-family: "Saira"; src: url("../../../src/remote/templates/static/fonts/Saira-latin.woff2"); font-weight: 300 600; }
+    * { margin: 0; box-sizing: border-box; }
+    body { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: #000; color: #f1f4f2; font-family: "Saira", sans-serif; }
+    .line { position: absolute; left: 0; right: 0; top: 598px; height: 4px; background: #4a5256; }
+    .stop { position: absolute; left: 240px; top: 578px; width: 44px; height: 44px; border-radius: 50%; background: #1d55f0; border: 6px solid #f1f4f2; }
+    .name { position: absolute; left: 228px; top: 316px; font-size: 232px; font-weight: 500; line-height: 1; letter-spacing: -0.02em; }
+    .state { position: absolute; left: 240px; top: 664px; font-size: 46px; font-weight: 400; color: #aeb6b3; }
+</style>
+</head>
+<body>
+    <div class="name">kSync</div>
+    <div class="line"></div>
+    <div class="stop"></div>
+    <div class="state">Awaiting command</div>
+</body>
+</html>

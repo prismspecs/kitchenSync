@@ -7,7 +7,6 @@ Prioritizes ksync.ini on USB root.
 
 import os
 import sys
-import subprocess
 from pathlib import Path
 import zipfile
 import shutil
@@ -20,6 +19,7 @@ try:
     from config import ConfigManager, USBConfigLoader
     from video import VideoFileManager
     from ui import ErrorDisplay
+    from ui.screen_keeper import start_screen_keeper
     from networking.wifi_manager import ensure_network
     from core.logger import (
         log_info,
@@ -120,6 +120,10 @@ class kSyncAutoStart:
         # 2. Update local persistence
         self._update_local_configs()
 
+        # Before the network, which can take a while: the screen should say
+        # kSync as soon as it can.
+        start_screen_keeper(self.config.usb_mount_point)
+
         # 3. Network bootstrap (ethernet > saved/venue WiFi > kSync private
         # network; see docs/WIFI_PROVISIONING.md). Never blocks boot on
         # failure — collaborators keep joining in the background via NM.
@@ -128,7 +132,6 @@ class kSyncAutoStart:
 
         # 4. Role-specific setup
         if role == "leader":
-            self._set_desktop_background()
             self._check_usb_schedule()
             if not self._validate_video():
                 print(" Warning: Leader has no valid video file.")
@@ -160,6 +163,7 @@ class kSyncAutoStart:
         self.config = ConfigManager()
         self.config._create_default_config(role="bystander")
         self._update_local_configs()
+        start_screen_keeper()
         return self._start_role()
 
     def _validate_video(self) -> bool:
@@ -172,31 +176,6 @@ class kSyncAutoStart:
             print(f" Video file: {video_path}")
             return True
         return False
-
-    def _set_desktop_background(self) -> None:
-        """Set desktop background if available"""
-        background_path = None
-        if self.config.usb_mount_point:
-            usb_bg = os.path.join(self.config.usb_mount_point, "desktop-background.png")
-            if os.path.exists(usb_bg):
-                background_path = usb_bg
-
-        if not background_path:
-            local_bg = script_dir / "src" / "ui" / "assets" / "desktop-background.png"
-            if local_bg.exists():
-                background_path = str(local_bg)
-
-        if background_path:
-            commands = [
-                ["pcmanfm", "--set-wallpaper", background_path],
-                ["feh", "--bg-scale", background_path],
-            ]
-            for cmd in commands:
-                try:
-                    subprocess.run(cmd, check=True, capture_output=True)
-                    break
-                except Exception:
-                    continue
 
     def _check_usb_schedule(self) -> None:
         if not self.config.usb_mount_point: return
