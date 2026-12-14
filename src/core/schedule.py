@@ -5,6 +5,7 @@ Handles loading, saving, and editing MIDI schedules
 """
 
 import json
+import math
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 
@@ -27,6 +28,70 @@ class ScheduleError(Exception):
     """Raised when schedule operations fail"""
 
     pass
+
+
+MAX_SCHEDULE_CUES = 250
+MAX_SCHEDULE_BYTES = 24 * 1024
+
+
+def validate_schedule_cues(cues: Any) -> List[Dict[str, Any]]:
+    """Validate a portable cue list while retaining legacy MIDI cues.
+
+    OSC is deliberately strict because its destination is an external network
+    endpoint.  Older MIDI schedules omit ``protocol`` and remain valid; this
+    lets the timeline editor coexist with the established JSON format.
+    """
+    if not isinstance(cues, list):
+        raise ScheduleError("Schedule must be a JSON array")
+    if len(cues) > MAX_SCHEDULE_CUES:
+        raise ScheduleError(f"Schedule exceeds the {MAX_SCHEDULE_CUES}-cue limit")
+
+    validated: List[Dict[str, Any]] = []
+    for index, raw_cue in enumerate(cues):
+        if not isinstance(raw_cue, dict):
+            raise ScheduleError(f"Cue {index + 1} must be an object")
+        cue = dict(raw_cue)
+        cue_time = cue.get("time")
+        if isinstance(cue_time, bool) or not isinstance(cue_time, (int, float)):
+            raise ScheduleError(f"Cue {index + 1} needs a numeric time")
+        if not math.isfinite(cue_time) or not 0 <= cue_time <= 86400:
+            raise ScheduleError(f"Cue {index + 1} time must be between 0 and 86400 seconds")
+        cue["time"] = round(float(cue_time), 3)
+
+        protocol = cue.get("protocol")
+        if protocol == "osc":
+            host = cue.get("host", "127.0.0.1")
+            port = cue.get("port", 9000)
+            address = cue.get("address")
+            args = cue.get("args", [])
+            if not isinstance(host, str) or not host or len(host) > 253:
+                raise ScheduleError(f"OSC cue {index + 1} needs a valid destination host")
+            if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+                raise ScheduleError(f"OSC cue {index + 1} port must be between 1 and 65535")
+            if not isinstance(address, str) or not address.startswith("/") or len(address) > 255:
+                raise ScheduleError(f"OSC cue {index + 1} needs an OSC address beginning with /")
+            if not isinstance(args, list):
+                raise ScheduleError(f"OSC cue {index + 1} arguments must be a JSON array")
+            try:
+                json.dumps(args, allow_nan=False)
+            except (TypeError, ValueError) as exc:
+                raise ScheduleError(f"OSC cue {index + 1} arguments are not JSON serialisable") from exc
+            cue["host"] = host
+            cue["port"] = port
+            cue["address"] = address
+            cue["args"] = args
+        elif protocol is not None:
+            raise ScheduleError(f"Cue {index + 1} has unsupported protocol '{protocol}'")
+
+        validated.append(cue)
+
+    try:
+        encoded = json.dumps(validated, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise ScheduleError("Schedule is not JSON serialisable") from exc
+    if len(encoded) > MAX_SCHEDULE_BYTES:
+        raise ScheduleError(f"Schedule exceeds the {MAX_SCHEDULE_BYTES // 1024} KiB transfer limit")
+    return sorted(validated, key=lambda cue: cue["time"])
 
 
 class Schedule:

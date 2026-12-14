@@ -38,6 +38,17 @@ __all__ = [
 ]
 
 
+def find_serial_port() -> Optional[str]:
+    """The plugged-in serial MIDI box (Arduino), or None."""
+    ports = sorted(glob.glob("/dev/ttyACM*")) + sorted(glob.glob("/dev/ttyUSB*"))
+    return ports[0] if ports else None
+
+
+def is_midi_cue(cue: Dict[str, Any]) -> bool:
+    """Cues written before ``protocol`` existed are MIDI."""
+    return cue.get("protocol") in (None, "midi")
+
+
 class MockMidiOut:
     """Mock MIDI output for testing/simulation"""
 
@@ -67,18 +78,12 @@ class SerialMidiOut:
         self.ser = None
 
     def _detect_port(self):
-        # Prefer /dev/ttyACM* or /dev/ttyUSB* (Linux, Pi)
-        acm_ports = glob.glob("/dev/ttyACM*")
-        usb_ports = glob.glob("/dev/ttyUSB*")
-        if acm_ports:
-            print(f" Auto-detected Arduino port: {acm_ports[0]}")
-            return acm_ports[0]
-        elif usb_ports:
-            print(f" Auto-detected Arduino port: {usb_ports[0]}")
-            return usb_ports[0]
-        else:
-            print(" No Arduino serial port detected, using default /dev/ttyACM0")
-            return "/dev/ttyACM0"
+        port = find_serial_port()
+        if port:
+            print(f" Auto-detected Arduino port: {port}")
+            return port
+        print(" No Arduino serial port detected, using default /dev/ttyACM0")
+        return "/dev/ttyACM0"
 
     def open_port(self, port: int = 0):
         if not SERIAL_AVAILABLE:
@@ -318,8 +323,11 @@ class MidiScheduler:
         self.last_effective_time = None
 
     def load_schedule(self, schedule: List[Dict[str, Any]]) -> None:
-        """Load MIDI schedule"""
-        self.schedule = sorted(schedule, key=lambda x: x.get("time", 0))
+        """Load legacy/MIDI cues, never timeline cues for another protocol."""
+        self.schedule = sorted(
+            (cue for cue in schedule if is_midi_cue(cue)),
+            key=lambda x: x.get("time", 0),
+        )
         self.triggered_cues.clear()
         self._next_cue_index = 0
         log_info(f"Loaded MIDI schedule with {len(self.schedule)} cues", component="midi")

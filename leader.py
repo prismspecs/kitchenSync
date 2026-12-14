@@ -4,6 +4,7 @@ kSync Leader - Main entry point for the Leader role.
 Coordinates playback, broadcasts time sync, and manages collaborators.
 """
 
+import functools
 import json
 import sys
 import os
@@ -14,6 +15,8 @@ import argparse
 import signal
 import urllib.error
 import urllib.request
+from collections import deque
+from urllib.parse import urlparse
 from pathlib import Path
 from typing import Any
 
@@ -22,12 +25,13 @@ sys.path.insert(0, str(Path(__file__).parent / "src"))
 
 from config.manager import ConfigManager
 from video import get_video_driver
+from video.driver import PlayerState
 from video.drivers.gst_driver import get_pi_model
 from video.file_manager import VideoFileManager
 from networking.communication import SyncBroadcaster, CommandManager
 from networking.wifi_manager import WifiManager, start_leader_network_watchdog
 from networking.captive_portal import CaptivePortalServer, WifiProvisioner
-from core.schedule import Schedule
+from core.schedule import Schedule, ScheduleError, validate_schedule_cues
 from core import SystemState, get_ntp_status
 from core.logger import log_info, log_error, log_warning, enable_system_logging
 from core.node_common import (
@@ -38,10 +42,21 @@ from core.node_common import (
 )
 from ui.interface import CommandInterface, StatusDisplay
 from ui.window_manager import hide_mouse_cursor
-from protocols.midi_handler import MidiManager, MidiScheduler
+from protocols.midi_handler import MidiManager, MidiScheduler, find_serial_port, is_midi_cue
+from protocols.osc_handler import OSC_AVAILABLE, OscHandler, OscScheduler
 
 
 install_startup_crash_logger(Path(__file__).parent)
+
+
+def transport_action(method):
+    """One start, stop or Play at a time. Boot starts playback on the main
+    thread while commands arrive on the listener's."""
+    @functools.wraps(method)
+    def locked(self, *args, **kwargs):
+        with self._transport_lock:
+            return method(self, *args, **kwargs)
+    return locked
 
 
 class LeaderPi:
@@ -62,6 +77,8 @@ class LeaderPi:
             log_warning(f"NTP status: Unsynchronized/Not configured{err_msg}", component="leader")
 
         # Core Components
+        self._transport_lock = threading.RLock()
+        self._recent_requests = deque(maxlen=32)
         self.system_state = SystemState()
         self.video_manager = VideoFileManager(self.config.video_file, self.config.usb_mount_point)
         self.schedule = Schedule(self.config.schedule_file)
@@ -98,40 +115,19 @@ class LeaderPi:
         )
         self.command_manager = CommandManager()
 
-        # Initialize Protocols (MIDI/OSC)
+        # Cue outputs have no on/off settings: what the schedule contains
+        # decides. OSC needs no hardware; MIDI opens at Play (_prepare_midi).
         self.midi_manager = None
         self.midi_scheduler = None
-        if self.config.enable_midi:
-            self.midi_manager = MidiManager(use_serial=True)
-            self.midi_scheduler = MidiScheduler(self.midi_manager)
-            log_info("MIDI: Initialized", component="leader")
+        self.osc_handler = OscHandler()
+        self.osc_scheduler = OscScheduler(self.osc_handler)
 
-        # Find video file
-        self.video_path = self.video_manager.find_video_file()
-        if self.video_path:
-            abs_path = os.path.abspath(self.video_path)
-            try:
-                load_success = self.video_player.load(self.video_path)
-                if not load_success:
-                    raise RuntimeError("Driver load returned False")
-                log_info(f"Leader Loaded: {abs_path}", component="leader")
-                log_info(f"Video file basename (broadcasted): {Path(self.video_path).name}", component="leader")
-            except Exception as e:
-                log_error(f"Failed to load video '{abs_path}' under '{driver_name}' driver: {e}. Falling back to mock driver.", component="leader")
-                try:
-                    self.video_player = get_video_driver("mock", debug_mode=self.config.debug_mode, enable_audio=False)
-                    self.video_player.load(self.video_path)
-                    self.video_driver_name = "mock (fallback from gst)"
-                    log_info(f"Leader Loaded (Mock fallback): {abs_path}", component="leader")
-                except Exception as me:
-                    log_error(f"Failed to load video on mock fallback driver: {me}", component="leader")
-        else:
-            log_error("No video file found in leader search paths!", component="leader")
+        self._load_video()
 
         # Register remote control handlers
-        self.command_manager.register_handler("start", lambda msg, addr: self.start_system())
-        self.command_manager.register_handler("remote_start", lambda msg, addr: self.start_system())
-        self.command_manager.register_handler("stop", lambda msg, addr: self.stop_system())
+        self.command_manager.register_handler("start", self._handle_start)
+        self.command_manager.register_handler("remote_start", lambda msg, addr: self._handle_play_request())
+        self.command_manager.register_handler("stop", self._handle_stop)
         self.command_manager.register_handler("remote_stop", lambda msg, addr: self.stop_system())
         self.command_manager.register_handler("remote_seek", lambda msg, addr: self.seek_video(str(msg.get("value", 0))))
         self.command_manager.register_handler("remote_set", lambda msg, addr: self.set_sync_param(msg.get("param"), msg.get("value")))
@@ -143,6 +139,9 @@ class LeaderPi:
         self.command_manager.register_handler("file_list_request", lambda msg, addr: self._handle_file_list_request(msg, addr))
         self.command_manager.register_handler("file_delete_request", lambda msg, addr: self._handle_file_delete_request(msg, addr))
         self.command_manager.register_handler("file_upload_notify", lambda msg, addr: self._handle_file_upload_notify(msg, addr))
+        self.command_manager.register_handler("schedule_request", lambda msg, addr: self._handle_schedule_request(msg, addr))
+        self.command_manager.register_handler("schedule_update", lambda msg, addr: self._handle_schedule_update(msg, addr))
+        self.command_manager.register_handler("schedule_test", lambda msg, addr: self._handle_schedule_test(msg, addr))
 
         self.command_manager.start_listening()
         self.command_manager.start_latency_probing()
@@ -161,6 +160,29 @@ class LeaderPi:
                 )
         except Exception as e:
             log_warning(f"WiFi provisioning unavailable: {e}", component="leader")
+
+    def _load_video(self) -> None:
+        """Find the configured video and load it into the player."""
+        self.video_path = self.video_manager.find_video_file()
+        if self.video_path:
+            abs_path = os.path.abspath(self.video_path)
+            try:
+                load_success = self.video_player.load(self.video_path)
+                if not load_success:
+                    raise RuntimeError("Driver load returned False")
+                log_info(f"Leader Loaded: {abs_path}", component="leader")
+                log_info(f"Video file basename (broadcasted): {Path(self.video_path).name}", component="leader")
+            except Exception as e:
+                log_error(f"Failed to load video '{abs_path}' under '{self.video_driver_name}' driver: {e}. Falling back to mock driver.", component="leader")
+                try:
+                    self.video_player = get_video_driver("mock", debug_mode=self.config.debug_mode, enable_audio=False)
+                    self.video_player.load(self.video_path)
+                    self.video_driver_name = "mock (fallback from gst)"
+                    log_info(f"Leader Loaded (Mock fallback): {abs_path}", component="leader")
+                except Exception as me:
+                    log_error(f"Failed to load video on mock fallback driver: {me}", component="leader")
+        else:
+            log_error("No video file found in leader search paths!", component="leader")
 
     def _peer_silence_seconds(self):
         """Seconds since ANY collaborator was last heard, or None if none
@@ -209,8 +231,11 @@ class LeaderPi:
             "status": "leader",
             "video_file": Path(self.video_path).name if self.video_path else "",
             "video_driver": self.video_driver_name,
+            "is_playing": self._is_playing(),
             "is_optimized": is_optimized,
             "pi_model": get_pi_model(),
+            # Last, so the position is as fresh as possible when it is sent.
+            **self._film_report(),
         }
         self._send_unicast(response, addr[0])
 
@@ -243,21 +268,106 @@ class LeaderPi:
         else:
             self.video_driver_name = driver_type.lower()
 
+    def _is_playing(self) -> bool:
+        """True while a video is really playing, not merely asked to."""
+        return bool(
+            self.system_state.is_running
+            and self.video_path
+            and self.video_player.get_state() == PlayerState.PLAYING
+        )
+
+    def _film_report(self) -> dict:
+        """Where the film is and how long it is, in seconds. None: not known."""
+        position = duration = None
+        try:
+            duration = self.video_player.get_duration() or None
+            if self._is_playing():
+                position = self.video_player.get_position()
+                if position is not None and duration:
+                    position %= duration
+        except Exception as e:
+            log_warning(f"Film position unavailable: {e}", component="leader")
+        return {
+            "position": None if position is None else round(position, 3),
+            "duration": None if duration is None else round(duration, 3),
+        }
+
+    def _is_own_message(self, msg: dict) -> bool:
+        """Our broadcasts come back to us; they are not requests."""
+        return msg.get("leader_id") == self.config.device_id
+
+    def _handle_start(self, msg: dict, addr: tuple) -> None:
+        if not self._is_own_message(msg):
+            self.start_system()
+
+    def _handle_stop(self, msg: dict, addr: tuple) -> None:
+        if not self._is_own_message(msg):
+            self.stop_system()
+
+    @transport_action
+    def _handle_play_request(self) -> None:
+        """Play means "I want to see it". If we believe we are running but
+        nothing is playing, start over instead of doing nothing."""
+        if self.system_state.is_running and not self._is_playing():
+            # A seek or a loop can look paused for a moment.
+            time.sleep(0.5)
+            if not self._is_playing():
+                log_warning("Play: running, but no video is playing. Starting again.", component="leader")
+                self.stop_system()
+        self.start_system()
+
+    def _prepare_midi(self, cues: list) -> None:
+        """Use the MIDI box if the schedule has MIDI cues and one is plugged
+        in. It is reopened on every start, so it can be swapped while stopped."""
+        if self.midi_manager:
+            self.midi_manager.cleanup()
+            self.midi_manager = None
+            self.midi_scheduler = None
+        port = find_serial_port() if any(is_midi_cue(cue) for cue in cues) else None
+        if port:
+            self.midi_manager = MidiManager(use_serial=True, serial_port=port)
+            self.midi_scheduler = MidiScheduler(self.midi_manager)
+            log_info(f"MIDI: using {port}", component="leader")
+
+    def _cue_outputs(self) -> dict:
+        """What cues can reach right now, for the web UI."""
+        cues = self.schedule.get_cues()
+        return {
+            "osc": {
+                "available": OSC_AVAILABLE,
+                "cues": sum(cue.get("protocol") == "osc" for cue in cues),
+            },
+            "midi": {
+                "device": find_serial_port() or "",
+                "cues": sum(is_midi_cue(cue) for cue in cues),
+            },
+        }
+
+    @transport_action
     def start_system(self) -> None:
         """Start the synchronized playback system"""
         if self.system_state.is_running:
-            log_warning("System is already running", component="leader")
+            log_info("System is already running", component="leader")
             return
 
         log_info("Launching kSync system...", component="leader")
         hide_mouse_cursor()
 
+        # A video may have arrived since we last looked.
+        if not self.video_path:
+            self._load_video()
+
         # Start system state
         self.system_state.start_session()
+        session_started = self.system_state.start_time
+        cues = self.schedule.get_cues()
 
-        # Load schedule
+        # Load the saved schedule only at playback start. Editing a running
+        # show must not mutate the protocol events already in flight.
+        self._prepare_midi(cues)
         if self.midi_scheduler:
-            self.midi_scheduler.load_schedule(self.schedule.get_cues())
+            self.midi_scheduler.load_schedule(cues)
+        self.osc_scheduler.load_schedule(cues)
 
         # Start video playback
         if self.video_path:
@@ -302,10 +412,16 @@ class LeaderPi:
             self.sync_broadcaster.set_unicast_targets([peer_ip], use_broadcast=False)
         self.sync_broadcaster.start_broadcasting(self.system_state.start_time)
 
-        # Start MIDI playback
+        # Start protocol timelines on the leader only.
         video_duration = self.video_player.get_duration()
         if self.midi_scheduler:
             self.midi_scheduler.start_playback(0.0, video_duration)
+        self.osc_scheduler.start_playback(video_duration)
+
+        # Background loops belong to this session: without the second check, a
+        # quick Stop then Play would leave the previous ones running as well.
+        def session_active() -> bool:
+            return self.system_state.is_running and self.system_state.start_time == session_started
 
         # Periodically send start command to collaborators
         def start_broadcast_loop():
@@ -336,9 +452,9 @@ class LeaderPi:
             self.command_manager.send_command(build_start_command())
 
             # Then much slower re-broadcast for late joiners (every 30s instead of 10s)
-            while self.system_state.is_running:
+            while session_active():
                 time.sleep(30.0)
-                if self.system_state.is_running:
+                if session_active():
                     # Only broadcast (don't send direct to everyone again to reduce noise)
                     try:
                         self.command_manager._ensure_send_socket()
@@ -351,19 +467,23 @@ class LeaderPi:
 
         threading.Thread(target=start_broadcast_loop, daemon=True).start()
 
-        # MIDI processing loop
-        def midi_cue_loop():
-            while self.system_state.is_running and self.midi_scheduler:
+        # Protocol processing loop. OSC is intentionally leader-only to avoid
+        # every collaborating player triggering the same external device.
+        def protocol_cue_loop():
+            while session_active():
                 current_time = self.video_player.get_position()
                 if current_time is not None:
-                    self.midi_scheduler.process_cues(current_time)
+                    if self.midi_scheduler:
+                        self.midi_scheduler.process_cues(current_time)
+                    self.osc_scheduler.process_cues(current_time)
                 time.sleep(0.02)
 
-        if self.midi_scheduler:
-            threading.Thread(target=midi_cue_loop, daemon=True).start()
+        if cues:
+            threading.Thread(target=protocol_cue_loop, daemon=True).start()
 
         log_info("System started successfully!", component="leader")
 
+    @transport_action
     def stop_system(self) -> None:
         """Stop the synchronized playback system"""
         if not self.system_state.is_running:
@@ -374,8 +494,9 @@ class LeaderPi:
         self.sync_broadcaster.stop_broadcasting()
         if self.midi_scheduler:
             self.midi_scheduler.stop_playback()
+        self.osc_scheduler.stop_playback()
         self.system_state.stop_session()
-        self.command_manager.send_command({"type": "stop"})
+        self.command_manager.send_command({"type": "stop", "leader_id": self.config.device_id})
         log_info("System stopped", component="leader")
 
     def seek_video(self, time_str: str) -> None:
@@ -388,6 +509,7 @@ class LeaderPi:
             self.video_player.seek(seconds)
             if self.midi_scheduler:
                 self.midi_scheduler.reset(seconds)
+            self.osc_scheduler.reset(seconds)
         except Exception as e:
             log_error(f"An error occurred during seek: {e}", component="leader")
 
@@ -542,6 +664,113 @@ class LeaderPi:
 
         threading.Thread(target=download_task, daemon=True).start()
 
+    def _schedule_write_path(self) -> Path:
+        """Return the configured, local JSON schedule path or reject unsafe sources."""
+        if self.schedule.usb_schedule_path:
+            raise ScheduleError("The active schedule is provisioned from USB and cannot be edited remotely")
+        configured = self.config.get("schedule_file", "schedule.json")
+        path = Path(configured)
+        if path.is_absolute() or ".." in path.parts or path.suffix.lower() != ".json":
+            raise ScheduleError("The schedule editor can write only a local .json schedule")
+        return Path.cwd() / path
+
+    def _send_schedule_response(self, kind: str, host: str, *, status: str,
+                                cues: list | None = None, message: str = "") -> None:
+        response = {
+            "type": kind,
+            "device_id": self.config.device_id,
+            "status": status,
+            "osc_enabled": OSC_AVAILABLE,
+            "editable": not bool(self.schedule.usb_schedule_path),
+            "message": message,
+        }
+        if cues is not None:
+            response["cues"] = cues
+        self._send_unicast(response, host)
+
+    def _handle_schedule_request(self, msg: dict, addr: tuple) -> None:
+        """Return the leader's active schedule to the remote controller."""
+        if not self._message_targets_this_device(msg):
+            return
+        try:
+            cues = validate_schedule_cues(self.schedule.get_cues())
+            self._send_schedule_response("schedule_state", addr[0], status="ok", cues=cues)
+        except ScheduleError as exc:
+            self._send_schedule_response("schedule_state", addr[0], status="error", message=str(exc))
+
+    def _handle_schedule_update(self, msg: dict, addr: tuple) -> None:
+        """Pull and atomically save a schedule prepared by the controller.
+
+        Large cue lists must not travel inside UDP messages: they are stored at
+        the controller and fetched over HTTP, using the same two-hop direction
+        as media upload. The new schedule is deliberately used on next Play.
+        """
+        if not self._message_targets_this_device(msg) or self._is_repeat(msg):
+            return
+        source_url = msg.get("source_url")
+        parsed = urlparse(source_url) if isinstance(source_url, str) else None
+        if not parsed or parsed.scheme != "http" or parsed.hostname != addr[0]:
+            self._send_schedule_response(
+                "schedule_update_result", addr[0], status="error",
+                message="Schedule source must be an HTTP URL on the requesting controller",
+            )
+            return
+
+        def download_schedule():
+            try:
+                target = self._schedule_write_path()
+                with urllib.request.urlopen(source_url, timeout=15) as response:
+                    raw = response.read(25 * 1024)
+                if len(raw) > 24 * 1024:
+                    raise ScheduleError("Schedule download exceeds the 24 KiB limit")
+                cues = validate_schedule_cues(json.loads(raw.decode("utf-8")))
+                target.parent.mkdir(parents=True, exist_ok=True)
+                temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+                with open(temporary, "w", encoding="utf-8") as handle:
+                    json.dump(cues, handle, indent=2)
+                    handle.write("\n")
+                os.replace(temporary, target)
+                self.schedule.cues = cues
+                log_info(f"Schedule updated with {len(cues)} cues; it will apply on next playback", component="leader")
+                self._send_schedule_response(
+                    "schedule_update_result", addr[0], status="ok", cues=cues,
+                    message="Saved on leader; applies on next playback",
+                )
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError, ScheduleError) as exc:
+                log_error(f"Schedule update failed: {exc}", component="leader")
+                self._send_schedule_response("schedule_update_result", addr[0], status="error", message=str(exc))
+            except Exception as exc:
+                log_error(f"Schedule download failed: {exc}", component="leader")
+                self._send_schedule_response("schedule_update_result", addr[0], status="error", message="Could not retrieve schedule from controller")
+
+        threading.Thread(target=download_schedule, daemon=True).start()
+
+    def _handle_schedule_test(self, msg: dict, addr: tuple) -> None:
+        """Audition one OSC cue without changing playback or the saved schedule."""
+        if not self._message_targets_this_device(msg) or self._is_repeat(msg):
+            return
+        try:
+            cue = msg.get("cue")
+            validated = validate_schedule_cues([cue])
+            if validated[0].get("protocol") != "osc":
+                raise ScheduleError("Only OSC cues can be auditioned")
+            if not self.osc_handler.send_cue(validated[0]):
+                raise ScheduleError("OSC client is unavailable on this leader")
+            self._send_schedule_response("schedule_test_result", addr[0], status="ok", message="OSC cue sent")
+        except ScheduleError as exc:
+            self._send_schedule_response("schedule_test_result", addr[0], status="error", message=str(exc))
+
+    def _is_repeat(self, msg: dict) -> bool:
+        """Commands arrive twice, directly and by broadcast. That is harmless
+        for Play, but a cue tried out must not fire twice."""
+        request_id = msg.get("request_id")
+        if request_id is None:
+            return False
+        if request_id in self._recent_requests:
+            return True
+        self._recent_requests.append(request_id)
+        return False
+
     def _message_targets_this_device(self, msg: dict) -> bool:
         return message_targets_this_device(msg, self.config.device_id)
 
@@ -555,6 +784,7 @@ class LeaderPi:
             "role": "leader",
             "fields": self.config.get_editable_fields("leader"),
             "values": self.config.get_editable_values("leader"),
+            "cue_outputs": self._cue_outputs(),
             "config_path": self.config.get_config_path() or "ksync.ini"
         }
         self.command_manager.send_command(response, target_pi=None)
@@ -569,24 +799,28 @@ class LeaderPi:
         if not self._message_targets_this_device(msg):
             return
         updates = msg.get("updates", {})
-        log_info(f"Applying leader config updates: {updates}", component="leader")
-        
+        log_info(f"Applying leader config updates: {sorted(updates)}", component="leader")
+
+        before = self.config.get_editable_values("leader")
         self.config.clean_and_save_config("ksync.ini", updates, role="leader")
-        
-        restart_keys = {"role", "sync_peer_ip"}
+        after = self.config.get_editable_values("leader")
+        changed = sorted(key for key in after if after[key] != before.get(key))
+
         response = {
             "type": "config_update_result",
             "device_id": self.config.device_id,
             "status": "ok",
-            "requires_restart": bool(restart_keys & updates.keys())
+            "requires_restart": False,
         }
         self.command_manager.send_command(response, target_pi=None)
-        
+
+        # Most settings are read once at startup, so restart kSync (not the
+        # machine) whenever one really changed, as collaborators always have.
+        # Nobody should have to be told to restart anything by hand.
         current_video = Path(self.video_path).name if self.video_path else ""
         video_changed = bool(updates.get("video_file")) and updates["video_file"] != current_video
-        if ("role" in updates and updates["role"] != "leader") or video_changed:
-            reason = "Role change" if "role" in updates and updates["role"] != "leader" else "Video change"
-            log_info(f"{reason} detected. Restarting...", component="leader")
+        if changed or video_changed:
+            log_info(f"Settings changed ({', '.join(changed) or 'video_file'}). Restarting...", component="leader")
             time.sleep(1)
             os.execv(sys.executable, [sys.executable, "kitchensync.py"])
 

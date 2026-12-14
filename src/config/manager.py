@@ -19,7 +19,7 @@ from core.logger import log_info, log_warning, log_error
 CONFIG_ROLE_KEYS = {
     "leader": {
         "role", "device_id", "overlay", "enable_system_logging", "enable_audio", "audio_output",
-        "enable_midi", "enable_osc", "enable_caching", "crop_mode",
+        "enable_caching", "crop_mode",
         "video_file", "schedule_file", "video_driver", "sync_port", "tick_interval",
         "max_drift", "min_drift", "kp", "min_rate", "max_rate", "max_samples",
         "video_width", "video_height", "position_poll_interval", "remote_sync_mode",
@@ -49,7 +49,6 @@ EDITABLE_CONFIG_FIELDS = {
         {"key": "schedule_file", "type": "string", "label": "Schedule file", "default": "schedule.json", "tooltip": "MIDI/OSC cue schedule file (.json or .mid)."},
         {"key": "enable_audio", "type": "bool", "label": "Enable Audio", "default": True, "tooltip": "Toggle audio playback on/off."},
         {"key": "audio_output", "type": "choice", "label": "Audio Output", "default": "hdmi", "options": ["hdmi", "headphone"], "tooltip": "Select audio destination: HDMI or the 3.5mm Headphone Jack."},
-        {"key": "enable_midi", "type": "bool", "label": "Enable MIDI", "default": False, "tooltip": "Enable MIDI output triggers via USB or Serial (dormant feature - see docs/MIDI_CONTROL.md)."},
         {"key": "enable_caching", "type": "bool", "label": "Local Caching", "default": False, "tooltip": "If enabled, external USB videos will be copied to SD card for smoother playback."},
         {"key": "crop_mode", "type": "choice", "label": "Cropping Mode", "default": "letterbox", "options": ["letterbox", "crop-to-fill"], "tooltip": "Fit video to display. Letterbox: add black bars. Crop-to-fill: zoom and crop to fill without distortion."},
         {"key": "overlay", "type": "bool", "label": "Debug Overlay", "default": False, "tooltip": "Show real-time synchronization statistics as an on-screen video overlay."},
@@ -381,6 +380,8 @@ class ConfigManager:
     @property
     def video_driver(self) -> str: return self.get("video_driver", "gst")
 
+    # Read by collaborators only, and only when set by hand in ksync.ini. The
+    # leader works out MIDI and OSC from the schedule and what is plugged in.
     @property
     def enable_midi(self) -> bool: return self.getboolean("enable_midi", False)
 

@@ -5,6 +5,7 @@ Handles time sync and command communication between leader and collaborators
 """
 
 import json
+import re
 import socket
 import struct
 import threading
@@ -48,6 +49,11 @@ def _get_broadcast_address():
         return "255.255.255.255"
     except Exception:
         return "192.168.1.255" # Final sane default
+
+
+def _hide_passwords(text: str) -> str:
+    """Messages are logged, and the web UI shows the log."""
+    return re.sub(r'("\w*password"\s*:\s*")(?:[^"\\]|\\.)*"', r'\1***"', text)
 
 
 class SyncBroadcaster:
@@ -95,6 +101,9 @@ class SyncBroadcaster:
 
         if not self.sync_sock:
             self.setup_socket()
+        # Each loop belongs to one socket, so a quick stop and start cannot
+        # leave the previous loop sending as well.
+        sock = self.sync_sock
 
         targets = getattr(self, "_unicast_targets", [])
         use_bcast = getattr(self, "_use_broadcast", not bool(targets))
@@ -104,7 +113,7 @@ class SyncBroadcaster:
             log_warning(f"Sync: Broadcasting on {self.broadcast_ip}:{self.sync_port}", component="network")
 
         def broadcast_loop():
-            while self.is_running:
+            while self.is_running and self.sync_sock is sock:
                 if self.start_time:
                     try:
                         current_time = None
@@ -145,11 +154,11 @@ class SyncBroadcaster:
                         )
 
                         if use_bcast:
-                            self.sync_sock.sendto(
+                            sock.sendto(
                                 payload.encode(), (self.broadcast_ip, self.sync_port)
                             )
                         for target in targets:
-                            self.sync_sock.sendto(
+                            sock.sendto(
                                 payload.encode(), (target, self.sync_port)
                             )
                     except Exception as e:
@@ -182,6 +191,9 @@ class SyncBroadcaster:
                 self.sync_sock.close()
             except Exception:
                 pass
+            # A closed socket must not be reused: the next start would look
+            # healthy while every tick failed, leaving collaborators unsynced.
+            self.sync_sock = None
         # print("Stopped time sync broadcasting")
 
 
@@ -439,7 +451,7 @@ class CommandManager:
                     msg_text = data.decode()
                     # Per-datagram at INFO: silent unless enable_system_logging
                     # (was a print() — journal noise scaling with node count)
-                    log_info(f"Net: received from {addr}: {msg_text[:300]}", component="network")
+                    log_info(f"Net: received from {addr}: {_hide_passwords(msg_text)[:300]}", component="network")
                     msg = json.loads(msg_text)
                     
                     msg_type = msg.get("type")

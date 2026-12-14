@@ -12,7 +12,37 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
-from networking.communication import CommandListener, CommandManager
+from networking.communication import CommandListener, CommandManager, SyncBroadcaster, _hide_passwords
+
+
+class TestMessageLog(unittest.TestCase):
+    def test_passwords_stay_out_of_the_log(self):
+        message = json.dumps({"updates": {"wifi_password": 'a"b\\', "hotspot_password": "hunter22", "kp": 2}})
+        logged = _hide_passwords(message)
+        self.assertEqual(
+            json.loads(logged)["updates"], {"wifi_password": "***", "hotspot_password": "***", "kp": 2}
+        )
+
+
+class TestSyncBroadcaster(unittest.TestCase):
+    def test_sync_resumes_after_stop_and_start(self):
+        """Stop closed the socket and the next start reused it, so after one
+        Stop and Play every tick failed and collaborators ran unsynced."""
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
+            receiver.bind(("127.0.0.1", 0))
+            receiver.settimeout(2)
+            broadcaster = SyncBroadcaster(
+                sync_port=receiver.getsockname()[1], tick_interval=0.02, broadcast_ip="127.0.0.1"
+            )
+            for start_time in (time.time(), time.time() - 100):
+                broadcaster.start_broadcasting(start_time)
+                try:
+                    tick = json.loads(receiver.recv(4096))
+                    while tick["time"] < time.time() - start_time - 1:
+                        tick = json.loads(receiver.recv(4096))
+                    self.assertEqual(tick["type"], "sync")
+                finally:
+                    broadcaster.stop_broadcasting()
 
 
 class TestCommandListener(unittest.TestCase):
