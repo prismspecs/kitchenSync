@@ -119,7 +119,7 @@ the X root window. The video window covers it; nothing has to show or hide it.
 7. Netclock join requires a leader-provided SETTLED base_time (re-read per broadcast).
 8. Never commit a device `ksync.ini` or `schedule.json` (gitignored; collision bricks `git pull`).
 9. USB-stick provisioning (ksync.ini at USB root) keeps working.
-10. File names from the network pass `is_plain_filename`, and the web server serves only
+10. File names from the network pass `is_film_name`, and the web server serves only
    `templates/static` and the media inventory. It has no login.
 11. Sync quality claims come from `logs/sync_deviation.csv` or glass footage — never eyes.
 

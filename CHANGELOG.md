@@ -32,6 +32,7 @@
 
 - **Anyone on the network could read any file the controller could**, including configs with WiFi passwords: `GET /static/../../controller.py` worked. Static files now resolve inside `templates/static` or return 404.
 - The same flaw existed in other places, all fixed: an upload's file name could write outside the media folder, deleting a film could delete any file (controller, leaders and collaborators), a collaborator's film download could write anywhere, and `/video_file` could stream any file.
+- **The film download also handed out kSync's own files by plain name**: `GET /api/media/download?filename=ksync_webui.ini` returned the WiFi passwords, because the search for a film includes kSync's folder. Deleting had the same gap (`leader.py`). File names from the network must now be those of films (`is_film_name`) in the controller, leaders and collaborators.
 - **WiFi passwords no longer reach the browser.** `/api/state` listed them in plain text. They are masked, and saving an untouched field keeps the password. They are also kept out of the logs, which the web UI shows.
 - Still open: the web UI has no login, and devices exchange settings over the local network unencrypted.
 

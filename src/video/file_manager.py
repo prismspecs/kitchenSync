@@ -17,13 +17,17 @@ from typing import Optional, List
 from core.logger import log_info, log_warning, log_error
 
 
-def is_plain_filename(filename: object) -> bool:
-    """True for a bare file name. Names arrive from the network, and one like
-    "../ksync.ini" would otherwise read, overwrite or delete outside media/."""
+FILM_EXTENSIONS = (".mp4", ".avi", ".mov", ".mkv", ".wmv", ".flv", ".webm", ".m4v", ".hevc")
+
+
+def is_film_name(filename: object) -> bool:
+    """True for the bare name of a film. Names arrive from the network.
+    "../ksync.ini" would reach outside media/, and since kSync's own folder is
+    searched for films too, plain "ksync.ini" or "leader.py" must not pass."""
     return (
         isinstance(filename, str)
-        and filename not in ("", ".", "..")
         and not any(char in filename for char in "/\\\0")
+        and os.path.splitext(filename)[1].lower() in FILM_EXTENSIONS
     )
 
 
@@ -590,8 +594,8 @@ class VideoFileManager:
 
     def delete_video(self, filename: str) -> bool:
         """Delete a video file by name from any discovered location"""
-        if not is_plain_filename(filename):
-            log_warning(f"Refused to delete '{filename}': not a plain filename", "video")
+        if not is_film_name(filename):
+            log_warning(f"Refused to delete {filename!r}: not a film", "video")
             return False
         deleted = False
         # Search all possible locations

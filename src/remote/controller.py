@@ -23,7 +23,7 @@ from config.manager import ConfigManager
 from core.logger import enable_system_logging, log_info, log_warning, log_file_paths
 from core.schedule import ScheduleError, validate_schedule_cues
 from networking.communication import CommandManager, SyncBroadcaster
-from video.file_manager import VideoFileManager, is_plain_filename
+from video.file_manager import VideoFileManager, is_film_name
 
 
 @dataclass
@@ -252,11 +252,8 @@ def _find_static_path(url_path: str) -> Optional[Path]:
 
 
 def _find_media_path(filename: str) -> Optional[Path]:
-    """Return a local media file for an exact, basename-only filename."""
-    try:
-        if not filename or Path(filename).name != filename:
-            return None
-    except (TypeError, ValueError):
+    """Return a local film for its exact name, without any folder."""
+    if not is_film_name(filename):
         return None
 
     for item in video_manager.list_videos():
@@ -899,8 +896,8 @@ class RemoteHandler(BaseHTTPRequestHandler):
                         filename = line.split("filename=")[1].strip('"')
                         break
         
-        if filename and not is_plain_filename(filename):
-            self._send_json({"status": "error", "message": "Invalid filename"}, status=400)
+        if filename and not is_film_name(filename):
+            self._send_json({"status": "error", "message": "kSync cannot play this kind of file"}, status=400)
             return
 
         if filename and file_data:

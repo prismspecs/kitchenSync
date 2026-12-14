@@ -27,7 +27,7 @@ from config.manager import ConfigManager
 from video import get_video_driver
 from video.driver import PlayerState
 from video.drivers.gst_driver import get_pi_model
-from video.file_manager import VideoFileManager
+from video.file_manager import VideoFileManager, is_film_name
 from networking.communication import SyncBroadcaster, CommandManager
 from networking.wifi_manager import WifiManager, start_leader_network_watchdog
 from networking.captive_portal import CaptivePortalServer, WifiProvisioner
@@ -592,12 +592,9 @@ class LeaderPi:
 
         filename = msg.get("filename")
         source_url = msg.get("source_url")
-        if not filename or not source_url:
+        if not is_film_name(filename) or not source_url:
             return
-
-        safe_name = os.path.basename(filename)
-        if not safe_name or safe_name != filename:
-            return
+        safe_name = filename
 
         def download_task():
             host = addr[0]

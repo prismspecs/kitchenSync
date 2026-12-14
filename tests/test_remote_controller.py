@@ -75,8 +75,14 @@ class TestRemoteController(unittest.TestCase):
     def test_filenames_from_the_network_cannot_leave_the_media_folder(self):
         for name in ("../ksync.ini", "/etc/passwd", "a/b.mp4", "..", "", None, "a\\b.mp4", "a\0.mp4"):
             with self.subTest(name=name):
-                self.assertFalse(controller.is_plain_filename(name))
-        self.assertTrue(controller.is_plain_filename("My film (final).mp4"))
+                self.assertFalse(controller.is_film_name(name))
+        # Plain names, but not films. kSync's own folder is searched too.
+        for name in ("ksync_webui.ini", "leader.py", ".mp4", "schedule.json", "film.mp4.ini"):
+            with self.subTest(name=name):
+                self.assertFalse(controller.is_film_name(name))
+        for name in ("My film (final).mp4", "LOOP.MOV", "x_pi5.hevc"):
+            with self.subTest(name=name):
+                self.assertTrue(controller.is_film_name(name))
 
         with tempfile.TemporaryDirectory() as tmpdir:
             media = Path(tmpdir) / "media"
@@ -87,7 +93,20 @@ class TestRemoteController(unittest.TestCase):
             manager.fallback_sources = [str(media)]
             with patch.object(manager, "_get_usb_mount_points", lambda: []):
                 self.assertFalse(manager.delete_video("../ksync.ini"))
+                (media / "ksync.ini").write_text("keep me too")
+                self.assertFalse(manager.delete_video("ksync.ini"))
             self.assertTrue(outside.exists())
+            self.assertTrue((media / "ksync.ini").exists())
+
+    def test_only_films_can_be_downloaded(self):
+        """GET /api/media/download?filename=ksync_webui.ini returned the
+        controller's config, WiFi passwords included."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            secret = Path(tmpdir) / "ksync_webui.ini"
+            secret.write_text("wifi_password = hunter22")
+            manager = SimpleNamespace(list_videos=lambda: [], find_video_file=lambda name: str(secret))
+            with patch.object(controller, "video_manager", manager):
+                self.assertIsNone(controller._find_media_path("ksync_webui.ini"))
 
     def test_wifi_passwords_never_reach_the_browser(self):
         snapshot = {"role": "leader", "values": {
