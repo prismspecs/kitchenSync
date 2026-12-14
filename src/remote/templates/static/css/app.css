@@ -119,7 +119,7 @@ button {
 
 /* ---------- Wallpaper ---------- */
 
-/* The film fills the desktop behind the screens. Editing pages stay on paper. */
+/* The video fills the desktop behind the screens. Editing pages stay on paper. */
 .wallpaper {
     position: fixed;
     inset: 0;
@@ -128,15 +128,28 @@ button {
     background: var(--bg);
 }
 
-.wallpaper img {
-    display: block;
+.wallpaper img,
+.wallpaper video {
+    position: absolute;
     width: 100%;
     height: 100%;
     object-fit: cover;
+}
+
+.wallpaper img {
     animation: wallpaper-in 500ms ease;
 }
 
-body:not([data-route="grid"]) .wallpaper img {
+.wallpaper video {
+    opacity: 0;
+    transition: opacity 400ms ease;
+}
+
+.wallpaper.is-moving video {
+    opacity: 1;
+}
+
+body:not([data-route="grid"]) .wallpaper > * {
     display: none;
 }
 
@@ -301,6 +314,11 @@ body[data-route="grid"] .view {
     min-width: 0;
 }
 
+/* --tile-width: what they measured before the panel opened. */
+.view.has-media-sidebar .device-grid {
+    grid-template-columns: repeat(auto-fill, min(100%, var(--tile-width, 290px)));
+}
+
 .loading {
     padding: 80px 0;
     text-align: center;
@@ -371,46 +389,64 @@ body[data-route="grid"] .view {
     cursor: not-allowed;
 }
 
-.dock-film {
+/* Where the show is. The stop waits at the left while nothing plays. */
+.dock-show {
+    flex: 1;
     display: flex;
-    flex-direction: column;
+    align-items: center;
+    gap: 16px;
     min-width: 0;
-    max-width: 38ch;
-    margin-left: 10px;
-}
-
-.dock-film strong,
-.dock-film span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.dock-film strong {
+    margin: 0 10px;
     font-size: 17px;
-    font-weight: 600;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
 }
 
-.dock-film span {
-    font-family: var(--mono);
-    font-size: 13px;
+.dock-show > span:empty {
+    display: none;
+}
+
+#dockNow {
+    min-width: 3ch;
+    text-align: right;
+}
+
+#dockLength {
     color: var(--muted);
 }
 
-/* Fills only while the position is known; see renderDock in app.js. */
 .dock-line {
+    --at: 0;
+    position: relative;
     flex: 1;
     min-width: 24px;
-    height: 2px;
-    margin: 0 10px;
-    background: var(--line-strong);
+    height: 16px;
+    background: linear-gradient(var(--line-strong), var(--line-strong)) center / 100% 2px no-repeat;
+}
+
+.dock-line::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 6px;
+    width: calc(var(--at) * 100%);
+    height: 4px;
+    background: var(--accent);
 }
 
 .dock-line span {
-    display: block;
-    width: 0;
-    height: 4px;
-    margin-top: -1px;
+    position: absolute;
+    top: 0;
+    left: calc(var(--at) * (100% - 16px));
+    width: 16px;
+    height: 16px;
+    border: 2px solid var(--muted);
+    border-radius: 50%;
+    background: var(--surface);
+}
+
+.dock-line.is-live span {
+    border-color: var(--accent);
     background: var(--accent);
 }
 
@@ -558,6 +594,14 @@ body[data-route="grid"] .view {
     object-fit: cover;
 }
 
+/* Moves with the show, on top of the still picture. See live.js. */
+.card-thumb canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+}
+
 .thumb-fallback {
     position: absolute;
     inset: 0;
@@ -654,7 +698,7 @@ body[data-route="grid"] .view {
     color: var(--muted);
 }
 
-/* The films panel opens like a focused window beside the screens. */
+/* The videos panel opens like a focused window beside the screens. */
 .media-sidebar {
     position: sticky;
     top: calc(44px + var(--gap) * 2);
@@ -705,7 +749,7 @@ body[data-route="grid"] .view {
 
 /* ---------- Several displays on one computer ---------- */
 
-/* Films side by side, in the order the displays are plugged in. */
+/* Videos side by side, in the order the displays are plugged in. */
 .split-picture {
     display: grid;
     grid-auto-flow: column;
@@ -716,6 +760,7 @@ body[data-route="grid"] .view {
 }
 
 .split-picture > span {
+    position: relative;
     overflow: hidden;
     background: var(--surface-3);
 }
@@ -746,6 +791,20 @@ body[data-route="grid"] .view {
 
 .display-picker ~ .media-list {
     border-top: 1px solid var(--line);
+}
+
+.display-rules {
+    display: grid;
+    grid-template-columns: 1fr 1.2fr;
+    gap: 12px 14px;
+    max-width: 640px;
+    margin-bottom: 18px;
+}
+
+.display-rules p {
+    grid-column: 1 / -1;
+    font-size: 14px;
+    color: var(--muted);
 }
 
 .display-option {
@@ -793,9 +852,9 @@ body[data-route="grid"] .view {
     color: var(--muted);
 }
 
-/* ---------- Films ---------- */
+/* ---------- Videos ---------- */
 
-.film-row {
+.video-row {
     display: grid;
     grid-template-columns: 96px minmax(0, 1fr) auto;
     align-items: center;
@@ -804,52 +863,52 @@ body[data-route="grid"] .view {
     border-bottom: 1px solid var(--line);
 }
 
-.media-list > .film-row:last-child {
+.media-list > .video-row:last-child {
     border-bottom: 0;
 }
 
-.film-thumb {
+.video-thumb {
     aspect-ratio: 16 / 9;
     overflow: hidden;
     border-radius: 4px;
     background: var(--surface-3);
 }
 
-.film-row.is-current .film-thumb {
+.video-row.is-current .video-thumb {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
 }
 
-.film-thumb img {
+.video-thumb img {
     display: block;
     width: 100%;
     height: 100%;
     object-fit: cover;
 }
 
-.film-title {
+.video-title {
     font-size: 16px;
     font-weight: 600;
     line-height: 1.25;
     overflow-wrap: anywhere;
 }
 
-.film-length {
+.video-length {
     font-family: var(--mono);
     font-size: 13px;
     color: var(--muted);
 }
 
-.film-now {
+.video-now {
     font-weight: 600;
     color: var(--accent);
 }
 
-.film-row .btn {
+.video-row .btn {
     min-height: 40px;
 }
 
-.film-details {
+.video-details {
     grid-column: 1 / -1;
     padding-top: 4px;
     font-family: var(--mono);
@@ -859,7 +918,7 @@ body[data-route="grid"] .view {
     overflow-wrap: anywhere;
 }
 
-.film-row .film-details .btn {
+.video-row .video-details .btn {
     display: flex;
     min-height: 32px;
     margin-top: 8px;
@@ -1496,19 +1555,9 @@ body[data-route="grid"] .view {
         flex: 1;
     }
 
-    .dock-film {
-        flex: 1 1 50%;
-        order: -2;
-        margin: 0;
-    }
-
-    .dock-line {
-        display: none;
-    }
-
-    .dock-edit {
+    .dock-show {
+        flex: 1 1 100%;
         order: -1;
-        padding-right: 0;
     }
 
     .detail-head {
@@ -1525,7 +1574,8 @@ body[data-route="grid"] .view {
         justify-content: flex-start;
     }
 
-    .device-grid {
+    .device-grid,
+    .view.has-media-sidebar .device-grid {
         grid-template-columns: 1fr;
     }
 

@@ -3,6 +3,7 @@ import getpass
 import hashlib
 import json
 import os
+import queue
 import re
 import shutil
 import subprocess
@@ -22,7 +23,7 @@ sys.path.append(str(Path(__file__).resolve().parent.parent))
 
 from config.manager import ConfigManager
 from core.logger import enable_system_logging, log_info, log_warning, log_file_paths
-from core.schedule import ScheduleError, validate_schedule_cues
+from core.schedule import ScheduleError, validate_schedule, validate_schedule_cues
 from networking.communication import CommandManager, SyncBroadcaster
 from remote.login import (
     SESSION_SECONDS, WAIT_SECONDS, Login, TooManyTries, is_from_another_site, is_this_computer,
@@ -79,8 +80,8 @@ media_snapshots: Dict[str, List[Dict[str, Any]]] = {}
 
 # Leader schedule state. Drafts live in ignored media storage so the web UI can
 # serve them to the leader over HTTP instead of fragmenting a large schedule in UDP.
-schedule_snapshots: Dict[str, Dict[str, Any]] = {}
-schedule_events: Dict[str, threading.Event] = {}
+# (device id, type of answer) -> who waits for it.
+schedule_answers: Dict[tuple, "queue.SimpleQueue[Dict[str, Any]]"] = {}
 SCHEDULE_DRAFT_DIR = Path("media/.schedule_drafts")
 
 # Conversion job tracking
@@ -189,6 +190,17 @@ def compute_latency_compensation(avg_rtt: float, enabled: bool, latency_factor: 
     return avg_rtt * latency_factor
 
 
+def ask_leader(device_id: str, command: Dict[str, Any], answer: str, seconds: float) -> Optional[Dict[str, Any]]:
+    """Send a command to a leader and wait for its answer. None: there was none."""
+    waiting: "queue.SimpleQueue[Dict[str, Any]]" = queue.SimpleQueue()
+    schedule_answers[(device_id, answer)] = waiting
+    command_manager.send_command({**command, "target_device_id": device_id}, target_pi=device_id)
+    try:
+        return waiting.get(timeout=seconds)
+    except queue.Empty:
+        return None
+
+
 def _schedule_draft_path(device_id: str) -> Path:
     if not isinstance(device_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,96}", device_id):
         raise ValueError("Invalid device ID")
@@ -265,6 +277,14 @@ def list_available_schedules() -> list[str]:
         for file in Path(".").glob("*.json")
         if file.name != "package.json" and file.name != "package-lock.json"
     )
+
+
+def page_version() -> str:
+    """Changes whenever a file of the web page does. It is part of the address of
+    every script and stylesheet, and open pages reload themselves when it moves."""
+    files = sorted(path for path in TEMPLATE_DIR.rglob("*") if path.suffix in (".html", ".js", ".css"))
+    stamps = [f"{path.name} {path.stat().st_mtime_ns}" for path in files]
+    return hashlib.sha256("\n".join(stamps).encode()).hexdigest()[:12]
 
 
 def _find_static_path(url_path: str) -> Optional[Path]:
@@ -696,6 +716,16 @@ def film_position(info: Dict[str, Any]) -> Optional[float]:
     return position % duration if duration else position
 
 
+def display_positions(info: Dict[str, Any]) -> Dict[str, float]:
+    """Seconds into the film of every further display, counted on like
+    film_position(), except that their lengths are not known here."""
+    elapsed = time.time() - info.get("position_at", 0)
+    reported = info.get("display_positions")
+    if not info.get("is_playing") or not isinstance(reported, dict) or elapsed > POSITION_TRUST_SECONDS:
+        return {}
+    return {name: at + elapsed for name, at in reported.items() if isinstance(at, (int, float))}
+
+
 def build_ui_state() -> Dict[str, Any]:
     refresh_local_snapshot()
     collaborators = command_manager.get_collaborators()
@@ -792,6 +822,7 @@ def build_ui_state() -> Dict[str, Any]:
                 # None: this device runs a version that does not say.
                 "is_playing": info.get("is_playing"),
                 "position": film_position(info),
+                "display_positions": display_positions(info),
                 "duration": info.get("duration"),
                 "hard_seeks": info.get("hard_seeks", 0),
                 "sync_deviation": info.get("sync_deviation", 0.0),
@@ -823,6 +854,7 @@ def build_ui_state() -> Dict[str, Any]:
         },
         "available_videos": list_available_videos(),
         "available_schedules": list_available_schedules(),
+        "page_version": page_version(),
         "devices": devices,
         "leader_media": video_manager.list_videos(),
     }
@@ -899,6 +931,12 @@ class RemoteHandler(BaseHTTPRequestHandler):
             return {}
         return payload if isinstance(payload, dict) else {}
 
+    def _answer_from_leader(self, answer: Optional[Dict[str, Any]]) -> None:
+        if answer is None:
+            self._send_json({"status": "error", "message": "The screen did not answer. It may still be starting."}, status=504)
+        else:
+            self._send_json(answer, status=200 if answer.get("status") == "ok" else 422)
+
     # ---------- Login ----------
 
     def _is_logged_in(self) -> bool:
@@ -935,6 +973,7 @@ class RemoteHandler(BaseHTTPRequestHandler):
     def _send_page(self, template_name: str, status: int = 200) -> None:
         page = (TEMPLATE_DIR / template_name).read_text(encoding="utf-8")
         page = page.replace("{{password}}", "set" if login.has_password else "unset")
+        page = page.replace("{{version}}", page_version())
         self.send_response(status)
         self.send_header("Content-type", "text/html; charset=utf-8")
         # The same address shows the login or the page.
@@ -1219,6 +1258,7 @@ class RemoteHandler(BaseHTTPRequestHandler):
                     self.send_header("Content-type", "application/javascript")
                 elif file_path.suffix == ".woff2":
                     self.send_header("Content-type", "font/woff2")
+                self.send_header("Cache-Control", "no-cache" if file_path.suffix != ".woff2" else "max-age=86400")
                 self.end_headers()
                 with open(file_path, "rb") as f:
                     self.wfile.write(f.read())
@@ -1457,20 +1497,7 @@ class RemoteHandler(BaseHTTPRequestHandler):
             if not device_id or device_id == LOCAL_LEADER_ID:
                 self._send_json({"status": "error", "message": "A remote leader is required for schedule editing"}, status=400)
                 return
-            event = threading.Event()
-            schedule_events[device_id] = event
-            schedule_snapshots.pop(device_id, None)
-            command_manager.send_command(
-                {"type": "schedule_request", "target_device_id": device_id},
-                target_pi=device_id,
-            )
-            if event.wait(1.5):
-                response = schedule_snapshots.get(device_id, {})
-                status = 200 if response.get("status") == "ok" else 422
-                self._send_json(response, status=status)
-            else:
-                self._send_json({"status": "error", "message": "The screen did not answer. It may still be starting."}, status=504)
-            schedule_events.pop(device_id, None)
+            self._answer_from_leader(ask_leader(device_id, {"type": "schedule_request"}, "schedule_state", 1.5))
             return
 
         if action == "api/schedule/save":
@@ -1479,14 +1506,16 @@ class RemoteHandler(BaseHTTPRequestHandler):
                 self._send_json({"status": "error", "message": "A remote leader is required for schedule editing"}, status=400)
                 return
             try:
-                cues = validate_schedule_cues(payload.get("cues"))
+                layers, cues = validate_schedule(payload)
                 draft_path = _schedule_draft_path(device_id)
                 source_url = _link_for_device(device_id, "/api/schedule/download", device_id=device_id)
                 if not source_url:
                     raise ScheduleError("The controller could not determine an address for the leader")
                 draft_path.parent.mkdir(parents=True, exist_ok=True)
                 temporary = draft_path.with_name(f".{draft_path.name}.{uuid.uuid4().hex}.tmp")
-                temporary.write_text(json.dumps(cues, indent=2) + "\n", encoding="utf-8")
+                # The page sends layers only to a device that knows them.
+                contents = {"layers": layers, "cues": cues} if "layers" in payload else cues
+                temporary.write_text(json.dumps(contents, indent=2) + "\n", encoding="utf-8")
                 temporary.replace(draft_path)
             except (ScheduleError, ValueError, OSError) as exc:
                 self._send_json({"status": "error", "message": str(exc)}, status=400)
@@ -1500,37 +1529,22 @@ class RemoteHandler(BaseHTTPRequestHandler):
                 },
                 target_pi=device_id,
             )
-            schedule_snapshots[device_id] = {
-                "status": "pending",
-                "device_id": device_id,
-                "cues": cues,
-                "message": "Draft saved; leader is retrieving it",
-            }
             self._send_json({"status": "requested", "message": "Draft sent to leader; it applies on next playback"}, status=202)
             return
 
         if action == "api/schedule/test":
             device_id = payload.get("device_id") or _find_real_leader()
             if not device_id or device_id == LOCAL_LEADER_ID:
-                self._send_json({"status": "error", "message": "A remote leader is required for OSC testing"}, status=400)
+                self._send_json({"status": "error", "message": "A remote leader is required to try a cue"}, status=400)
                 return
             try:
                 cue = validate_schedule_cues([payload.get("cue")])[0]
-                if cue.get("protocol") != "osc":
-                    raise ScheduleError("Only OSC cues can be tested")
             except ScheduleError as exc:
                 self._send_json({"status": "error", "message": str(exc)}, status=400)
                 return
-            command_manager.send_command(
-                {
-                    "type": "schedule_test",
-                    "request_id": uuid.uuid4().hex,
-                    "cue": cue,
-                    "target_device_id": device_id,
-                },
-                target_pi=device_id,
-            )
-            self._send_json({"status": "requested", "message": "OSC test cue sent to leader"}, status=202)
+            command = {"type": "schedule_test", "request_id": uuid.uuid4().hex, "cue": cue}
+            # A MIDI box needs two seconds to wake up.
+            self._answer_from_leader(ask_leader(device_id, command, "schedule_test_result", 4.0))
             return
 
         if action == "api/media/sync":
@@ -1818,6 +1832,7 @@ def _handle_leader_announce(msg: Dict[str, Any], addr: tuple) -> None:
         "is_playing": msg.get("is_playing"),
         "position": msg.get("position"),
         "position_at": time.time(),
+        "display_positions": msg.get("display_positions"),
         "duration": msg.get("duration"),
         "hard_seeks": 0,
         "pi_model": msg.get("pi_model", ""),
@@ -1851,18 +1866,13 @@ def start_remote():
 
     command_manager.register_handler("log_response", lambda msg, addr: store_log_message(msg))
 
-    def store_schedule_message(payload):
-        device_id = payload.get("device_id")
-        if not device_id:
-            return
-        schedule_snapshots[device_id] = payload
-        event = schedule_events.get(device_id)
-        if event:
-            event.set()
+    def pass_on_answer(msg, addr):
+        waiting = schedule_answers.get((msg.get("device_id"), msg["type"]))
+        if waiting:
+            waiting.put(msg)
 
-    command_manager.register_handler("schedule_state", lambda msg, addr: store_schedule_message(msg))
-    command_manager.register_handler("schedule_update_result", lambda msg, addr: store_schedule_message(msg))
-    command_manager.register_handler("schedule_test_result", lambda msg, addr: store_schedule_message(msg))
+    command_manager.register_handler("schedule_state", pass_on_answer)
+    command_manager.register_handler("schedule_test_result", pass_on_answer)
     command_manager.register_handler("download_progress", lambda msg, addr: _handle_download_progress(msg))
 
     sync_broadcaster.setup_socket()

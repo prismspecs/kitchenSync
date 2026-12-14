@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 
 import json
+import os
+import re
 import sys
 import tempfile
 import unittest
@@ -231,6 +233,23 @@ class TestRemoteController(unittest.TestCase):
         active.status = "complete"
         with patch.object(controller, "_get_conversion_job", return_value=active):
             self.assertIsNone(controller._conversion_job_payload("pi-1"))
+
+    def test_the_page_version_moves_with_its_files(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(controller, "TEMPLATE_DIR", Path(folder)):
+            script = Path(folder, "static", "js", "app.js")
+            script.parent.mkdir(parents=True)
+            script.write_text("old")
+            before = controller.page_version()
+            self.assertEqual(controller.page_version(), before)
+            os.utime(script, (1, 1))
+            self.assertNotEqual(controller.page_version(), before)
+
+    def test_every_script_and_stylesheet_carries_the_page_version(self):
+        for page in controller.TEMPLATE_DIR.glob("*.html"):
+            links = re.findall(r'(?:src|href)="(/static/[^"]+)"', page.read_text(encoding="utf-8"))
+            self.assertTrue(links, page.name)
+            for link in links:
+                self.assertTrue(link.endswith("?v={{version}}"), f"{page.name}: {link}")
 
     def test_build_ui_state_includes_latency_metrics(self):
         fake_command_manager = type(

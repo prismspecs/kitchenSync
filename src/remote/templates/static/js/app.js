@@ -40,7 +40,7 @@ const SETTINGS_TABS = {
     ],
     advanced: [
         { title: 'Files', keys: ['schedule_file', 'enable_caching', 'remote_sync_mode', 'midi_port', 'enable_midi', 'enable_osc'] },
-        { title: 'Picture size', note: 'Leave both at 0 to use the size of the film.', keys: ['video_width', 'video_height'] },
+        { title: 'Picture size', note: 'Leave both at 0 to use the size of the video.', keys: ['video_width', 'video_height'] },
         {
             title: 'kSync network',
             note: 'The private WiFi the screens make when the venue has none.',
@@ -64,7 +64,7 @@ const ADVANCED_TABS = new Set(['advanced', 'logs']);
 /* Plain words for a setting. Anything missing keeps the device's own wording. */
 const SETTING_WORDS = {
     device_id: { label: 'Name' },
-    video_file: { label: 'Film' },
+    video_file: { label: 'Video' },
     crop_mode: { label: 'Picture', options: { letterbox: 'Show the whole picture', 'crop-to-fill': 'Fill the screen' } },
     role: {
         label: 'What this screen does',
@@ -79,9 +79,9 @@ const SETTING_WORDS = {
     wifi_ssid: { label: 'Network name' },
     wifi_password: { label: 'Password' },
     schedule_file: { label: 'Timeline file', help: 'Where this screen keeps its cues.' },
-    enable_caching: { label: 'Copy films from USB', help: 'Plays from the internal drive instead of the stick.' },
+    enable_caching: { label: 'Copy videos from USB', help: 'Plays from the internal drive instead of the stick.' },
     remote_sync_mode: {
-        label: 'How films are copied',
+        label: 'How videos are copied',
         help: 'rsync needs SSH between the devices.',
         options: { http: 'Over the web (standard)', rsync: 'rsync' },
     },
@@ -117,6 +117,9 @@ const SETTING_WORDS = {
 const view = document.getElementById('view');
 const toastEl = document.getElementById('toast');
 
+// Changes with every update of kSync on the computer that serves this page.
+const PAGE_VERSION = document.querySelector('meta[name="ksync-version"]')?.content;
+
 let state = null;
 let route = readRoute();
 let gridKey = '';
@@ -128,7 +131,7 @@ let connected = false;
 let transportRequest = null;
 let mediaPickerDeviceId = null;
 let mediaPickerKey = '';
-// When the last state arrived, to count the film on from it.
+// When the last state arrived, to count the video on from it.
 let stateReceivedAt = 0;
 
 const activeTabs = new Map();
@@ -210,8 +213,8 @@ function statusLabel(device) {
 }
 
 /* "00100_teaser_v1_rough_h264.mp4" reads as "00100 teaser v1 rough". */
-function filmTitle(file) {
-    if (!file) return 'No film chosen';
+function videoTitle(file) {
+    if (!file) return 'No video chosen';
     return videoLabel(file)
         .replace(/\.[^.]+$/, '')
         .replace(/(_pi[45])?_(h26[45]|hevc)$/i, '')
@@ -268,11 +271,10 @@ function fmtSize(bytes) {
     return `${(Number(bytes) / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function fmtClock(seconds) {
+/* 75 reads as "1:15". */
+function fmtMinutes(seconds) {
     const total = Math.max(0, Math.floor(Number(seconds) || 0));
-    const minutes = Math.floor(total / 60);
-    const secs = total % 60;
-    return `${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+    return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }
 
 function fmtTime(seconds) {
@@ -367,6 +369,7 @@ async function refresh() {
         autoRequestSnapshots();
         restoreActiveUploadsFromState();
         syncUploadFromState();
+        if (reloadedForUpdate()) return;
         render();
     } catch (error) {
         setConnection(false);
@@ -384,6 +387,20 @@ async function refresh() {
             `;
         }
     }
+}
+
+/* A page that was open during an update still runs the old scripts. Load the new
+   ones by itself, but not at the cost of unsaved work or an upload. Once per
+   version, so that nothing can make it reload forever. */
+function reloadedForUpdate() {
+    const version = state.page_version;
+    if (!version || version === PAGE_VERSION) return false;
+    const busy = formDirty || Timeline.isDirty() || document.activeElement?.matches('input, select, textarea')
+        || [...uploadJobs.values()].some((job) => job.status === 'uploading');
+    if (busy || window.sessionStorage.getItem('ksync.loaded') === version) return false;
+    window.sessionStorage.setItem('ksync.loaded', version);
+    window.location.reload();
+    return true;
 }
 
 /* The login ran out or the password changed. Reloading shows the login, but not
@@ -464,15 +481,15 @@ function showIsPlaying() {
     return typeof source.is_playing === 'boolean' ? source.is_playing : null;
 }
 
-function filmLength(device) {
+function videoLength(device) {
     return Number(device?.duration) || Number(mediaEntry(device, device?.video_file)?.duration) || 0;
 }
 
-/* Seconds into the film right now, counted on from the last report. null when
+/* Seconds into the video right now, counted on from the last report. null when
    nothing plays, or when the show does not say where it is. */
 function livePosition() {
     const source = timekeeper();
-    const length = filmLength(source);
+    const length = videoLength(source);
     if (!connected || !length || showIsPlaying() !== true) return null;
     const reported = isLocal(source) ? state.video_pos : source.position;
     if (typeof reported !== 'number') return null;
@@ -486,8 +503,8 @@ function settleTransportRequest() {
         transportRequest = null;
     } else if (Date.now() > transportRequest.deadline) {
         toast(transportRequest.playing
-            ? 'The film did not start. Turn on Advanced and look in the Logs tab of the screen that keeps time.'
-            : 'The film did not stop. Check that the screen is still on the network.', 'error');
+            ? 'The video did not start. Turn on Advanced and look in the Logs tab of the screen that keeps time.'
+            : 'The video did not stop. Check that the screen is still on the network.', 'error');
         transportRequest = null;
     }
 }
@@ -499,15 +516,8 @@ function renderDock() {
 
     const source = timekeeper();
     const file = source?.video_file || '';
-    const duration = filmLength(source);
-    const advanced = document.documentElement.dataset.mode === 'advanced';
     const ready = connected && screens().some((device) => device.online);
 
-    document.getElementById('dockFilm').textContent = filmTitle(file);
-    document.getElementById('dockMeta').textContent = [
-        duration ? fmtClock(duration) : '',
-        advanced ? videoLabel(file) : '',
-    ].filter(Boolean).join('  ');
     settleTransportRequest();
     // One button when the show tells us what it is doing, both when it cannot.
     const playing = transportRequest ? transportRequest.playing : showIsPlaying();
@@ -521,14 +531,24 @@ function renderDock() {
     if (focused) (play.hidden ? stop : play).focus();
 
     paintDock();
-    Look.setFilm(thumbnailUrl(source));
+    Look.setVideo(thumbnailUrl(source));
 }
 
-/* The line stays empty rather than showing a guess. */
+/* Without a position the stop waits at the start rather than showing a guess. */
 function paintDock() {
     const position = livePosition();
-    document.getElementById('dockProgress').style.width = position === null
-        ? '0' : `${position / filmLength(timekeeper()) * 100}%`;
+    const length = videoLength(timekeeper());
+    const line = document.getElementById('dockLine');
+    line.classList.toggle('is-live', position !== null);
+    line.style.setProperty('--at', position === null ? 0 : position / length);
+    const words = {
+        dockNow: position === null ? '' : fmtMinutes(position),
+        dockLength: length ? fmtMinutes(length) : '',
+    };
+    Object.entries(words).forEach(([id, text]) => {
+        const el = document.getElementById(id);
+        if (el.textContent !== text) el.textContent = text;
+    });
 }
 
 async function sendTransport(playing) {
@@ -589,7 +609,7 @@ function renderGrid() {
         device.pi_model,
         device.video_file,
         mediaEntry(device, device.video_file)?.mtime || '',
-        Displays.films(device),
+        Displays.videos(device),
         device.video_driver,
         device.is_optimized,
     ]));
@@ -660,7 +680,7 @@ function deviceCardHtml(device, isController = false, hasLeader = true) {
     return `
         <article class="device-card ${isController && hasLeader ? 'adv' : ''}" data-card-id="${id}">
             <button class="card-select" type="button" data-action="select-media"
-                    data-device="${id}" aria-label="Choose a film for ${name}"></button>
+                    data-device="${id}" aria-label="Choose a video for ${name}"></button>
             ${renderThumbnail(device)}
             <div class="card-body">
                 <h2 class="device-name">${name}</h2>
@@ -683,8 +703,8 @@ function deviceCardHtml(device, isController = false, hasLeader = true) {
 
 function renderThumbnail(device) {
     // One picture per display, side by side as the visitor sees them.
-    if (Displays.hasOwnFilms(device)) {
-        return `<div class="card-thumb split-picture">${Displays.pictures(device, Displays.films(device))}</div>`;
+    if (Displays.hasOwnVideos(device)) {
+        return `<div class="card-thumb split-picture">${Displays.pictures(device, Displays.videos(device), true)}</div>`;
     }
     const url = thumbnailUrl(device);
     const empty = url ? '' : 'is-empty';
@@ -692,7 +712,8 @@ function renderThumbnail(device) {
         <div class="card-thumb ${empty}">
             ${url ? `<img src="${esc(url)}" alt="" loading="lazy"
                  onerror="this.parentElement.classList.add('is-empty'); this.remove();">` : ''}
-            <span class="thumb-fallback">${device.video_file ? 'No preview: this computer has no copy of the film' : 'No film yet'}</span>
+            <canvas data-live="${esc(device.device_id)}" data-index="0" hidden></canvas>
+            <span class="thumb-fallback">${device.video_file ? 'No preview: this computer has no copy of the video' : 'No video yet'}</span>
         </div>
     `;
 }
@@ -793,14 +814,14 @@ function renderDetail() {
 
             <nav class="tabs" role="tablist" aria-label="Device sections">
                 ${tabButton('config', 'Settings', tab)}
-                ${tabButton('media', 'Films', tab)}
+                ${tabButton('media', 'Videos', tab)}
                 ${tabButton('advanced', 'Advanced', tab)}
                 ${tabButton('logs', 'Logs', tab)}
             </nav>
 
             ${renderConfig(device, tab)}
             <section class="panel" data-panel="media" ${tab === 'media' ? '' : 'hidden'} role="tabpanel">
-                <div data-films-of="${esc(device.device_id)}">${renderMedia(device)}</div>
+                <div data-videos-of="${esc(device.device_id)}">${renderMedia(device)}</div>
                 ${renderUpload(device)}
             </section>
             <section class="panel" data-panel="logs" ${tab === 'logs' ? '' : 'hidden'} role="tabpanel">
@@ -878,7 +899,7 @@ function renderUpload(device) {
     return `
         <section class="upload-panel" data-upload-panel="${esc(device.device_id)}">
             <div class="upload-head">
-                <h2 class="upload-title">Add a film</h2>
+                <h2 class="upload-title">Add a video</h2>
                 <p class="upload-sub">
                     ${esc(subtitle)}
                     <span class="adv">${isController ? 'It is not converted.' : `It is converted to ${esc(targetCodecLabel(device))}.`}</span>
@@ -907,9 +928,9 @@ function uploadBodyHtml(device, job) {
                        ${disabled ? 'disabled' : ''}>
                 <span class="upload-icon" aria-hidden="true">↑</span>
                 <span class="upload-zone-text">
-                    <strong>${disabled ? 'This screen is not answering' : 'Drop a film here'}</strong>
+                    <strong>${disabled ? 'This screen is not answering' : 'Drop a video here'}</strong>
                     <span>${disabled
-                        ? 'You can add films once it is back.'
+                        ? 'You can add videos once it is back.'
                         : 'or choose a file'}</span>
                 </span>
             </label>
@@ -1310,7 +1331,7 @@ function renderConfig(device, tab) {
                 <button class="btn btn-primary" type="submit">Save changes</button>
                 <p class="form-note">${isLocal(device)
                     ? 'Changes apply right away.'
-                    : 'The film stops for a few seconds while kSync restarts itself with the new settings.'}</p>
+                    : 'The video stops for a few seconds while kSync restarts itself with the new settings.'}</p>
                 <button class="btn btn-danger adv" type="button" data-action="config-defaults" data-device="${esc(device.device_id)}">
                     Reset to defaults
                 </button>
@@ -1345,17 +1366,18 @@ function renderCueOutputs(device) {
     if (!outputs) {
         rows = [['OSC and MIDI', 'Automatic once this screen is updated. Until then they are switched on under Advanced, Files.']];
     } else {
-        const { osc, midi } = outputs;
+        const { osc, midi, dmx } = outputs;
         let oscText = 'No cues yet.';
         if (!osc.available) oscText = 'Cannot be sent: the OSC software is missing on this device.';
-        else if (osc.cues) oscText = `${count(osc.cues)}, sent over the network as the film plays.`;
+        else if (osc.cues) oscText = `${count(osc.cues)}, sent over the network as the video plays.`;
         let midiText = midi.device ? 'Box plugged in. No cues yet.' : 'No cues yet, and no box plugged in.';
         if (midi.cues) {
             midiText = midi.device
-                ? `${count(midi.cues)}, sent to the plugged-in box as the film plays.`
+                ? `${count(midi.cues)}, sent to the plugged-in box as the video plays.`
                 : `${count(midi.cues)} waiting. Plug in the MIDI box, then press Stop and Play.`;
         }
         rows = [['OSC', oscText], ['MIDI', midiText]];
+        if (dmx) rows.push(['DMX', dmx.cues ? `${count(dmx.cues)}, sent to the Art-Net box on the network as the video plays.` : 'No cues yet.']);
     }
     return `
         <dl>${rows.map(([name, text]) => `<dt>${esc(name)}</dt><dd>${esc(text)}</dd>`).join('')}</dl>
@@ -1546,9 +1568,18 @@ async function resetConfig(deviceId) {
 
 /* ---------- Rendering: media ---------- */
 
+/* The panel takes room from the grid. The tiles move up, but stay the size they
+   are: only the border says which one is chosen. */
+function holdTileSize(hold) {
+    const tile = hold && view.querySelector('.device-card');
+    if (tile) view.style.setProperty('--tile-width', `${tile.getBoundingClientRect().width}px`);
+    else if (!hold) view.style.removeProperty('--tile-width');
+}
+
 function openMediaPicker(deviceId) {
     const device = deviceById(deviceId);
     if (!device) return;
+    if (!mediaPickerDeviceId) holdTileSize(true);
     mediaPickerDeviceId = deviceId;
     mediaPickerKey = '';
     renderMediaSidebar();
@@ -1557,6 +1588,7 @@ function openMediaPicker(deviceId) {
 }
 
 function closeMediaPicker() {
+    holdTileSize(false);
     mediaPickerDeviceId = null;
     mediaPickerKey = '';
     view.querySelector('#mediaSidebar')?.remove();
@@ -1591,15 +1623,15 @@ function renderMediaSidebar() {
         // panel even when the selected device's media has not changed.
         mediaPickerKey = '';
         view.insertAdjacentHTML('beforeend', `
-            <aside id="mediaSidebar" class="media-sidebar" aria-label="Films">
+            <aside id="mediaSidebar" class="media-sidebar" aria-label="Videos">
                 <div class="media-sidebar-head">
                     <div>
-                        <h2 class="media-sidebar-title" data-picker-title>Films</h2>
+                        <h2 class="media-sidebar-title" data-picker-title>Videos</h2>
                         <p class="media-sidebar-current" data-picker-current></p>
                     </div>
                     <button class="btn btn-ghost" type="button" data-action="close-media-picker">Close</button>
                 </div>
-                <div class="media-sidebar-body" data-picker-media data-films-of="${esc(device.device_id)}"></div>
+                <div class="media-sidebar-body" data-picker-media data-videos-of="${esc(device.device_id)}"></div>
                 <div class="media-sidebar-upload" data-picker-upload></div>
             </aside>
         `);
@@ -1610,13 +1642,13 @@ function renderMediaSidebar() {
     const key = JSON.stringify([device.device_id, device.online, device.video_file, device.displays, media]);
     if (key !== mediaPickerKey) {
         mediaPickerKey = key;
-        sidebar.querySelector('[data-picker-title]').textContent = `Films for ${device.label || device.device_id}`;
+        sidebar.querySelector('[data-picker-title]').textContent = `Videos for ${device.label || device.device_id}`;
         sidebar.querySelector('[data-picker-current]').textContent = device.online
             ? Displays.chosenInWords(device)
-            : 'This screen is not answering, so its film cannot be changed.';
-        const films = sidebar.querySelector('[data-picker-media]');
-        films.dataset.filmsOf = device.device_id;
-        films.innerHTML = renderMedia(device);
+            : 'This screen is not answering, so its video cannot be changed.';
+        const videos = sidebar.querySelector('[data-picker-media]');
+        videos.dataset.videosOf = device.device_id;
+        videos.innerHTML = renderMedia(device);
     }
     const upload = sidebar.querySelector('[data-picker-upload]');
     const panel = upload.querySelector('[data-upload-panel]');
@@ -1649,10 +1681,10 @@ function renderMedia(device) {
     }
 
     if (!media.length) {
-        return `${picker}${toolbar}<div class="media-empty">No films here yet. Add one below.</div>`;
+        return `${picker}${toolbar}<div class="media-empty">No videos here yet. Add one below.</div>`;
     }
 
-    const chosen = Displays.currentFilm(device);
+    const chosen = Displays.currentVideo(device);
     const rows = media.map((item) => {
         const current = item.name === chosen;
         const details = [
@@ -1664,21 +1696,21 @@ function renderMedia(device) {
         ].filter(Boolean).join(', ');
 
         return `
-            <div class="film-row ${current ? 'is-current' : ''}">
-                <div class="film-thumb"><img src="${esc(thumbnailUrl(device, item.name))}" alt="" loading="lazy" onerror="this.remove()"></div>
-                <div class="film-text">
-                    <div class="film-title" title="${esc(item.name)}">${esc(filmTitle(item.name))}</div>
-                    <div class="film-length">${item.duration ? esc(fmtClock(item.duration)) : 'Length unknown'}</div>
+            <div class="video-row ${current ? 'is-current' : ''}">
+                <div class="video-thumb"><img src="${esc(thumbnailUrl(device, item.name))}" alt="" loading="lazy" onerror="this.remove()"></div>
+                <div class="video-text">
+                    <div class="video-title" title="${esc(item.name)}">${esc(videoTitle(item.name))}</div>
+                    <div class="video-length">${item.duration ? esc(fmtMinutes(item.duration)) : 'Length unknown'}</div>
                 </div>
-                ${current ? '<span class="film-now">Chosen</span>' : `
+                ${current ? '<span class="video-now">Chosen</span>' : `
                     <button class="btn" type="button"
                             data-action="load-video"
                             data-device="${esc(device.device_id)}"
                             data-file="${esc(item.name)}"
-                            aria-label="Choose ${esc(filmTitle(item.name))}"
+                            aria-label="Choose ${esc(videoTitle(item.name))}"
                             ${device.online ? '' : 'disabled'}>Choose</button>
                 `}
-                <div class="film-details adv">${esc(details)}${current ? `
+                <div class="video-details adv">${esc(details)}${current ? `
                     <button class="btn btn-small" type="button" data-action="load-video"
                             data-device="${esc(device.device_id)}" data-file="${esc(item.name)}"
                             ${device.online ? '' : 'disabled'}>Load again</button>` : ''}</div>
@@ -1689,29 +1721,42 @@ function renderMedia(device) {
     return `${picker}${toolbar}<div class="media-list">${rows}</div>`;
 }
 
-/* In the panel beside the screens and in the Films tab, wherever it is open. */
-function redrawFilms(deviceId) {
+/* In the panel beside the screens and in the Videos tab, wherever it is open. */
+function redrawVideos(deviceId) {
     const device = deviceById(deviceId);
-    document.querySelectorAll('[data-films-of]').forEach((el) => {
-        if (device && el.dataset.filmsOf === deviceId) el.innerHTML = renderMedia(device);
+    document.querySelectorAll('[data-videos-of]').forEach((el) => {
+        if (device && el.dataset.videosOf === deviceId) el.innerHTML = renderMedia(device);
     });
 }
 
 function pickDisplay(deviceId, output) {
     Displays.pick(deviceId, output);
-    redrawFilms(deviceId);
+    redrawVideos(deviceId);
     view.querySelector('.display-option[aria-pressed="true"]')?.focus();
 }
 
 async function chooseForDisplay(device, filename) {
     try {
         if (!await Displays.choose(device, filename)) return;
-        toast('The film starts in a few seconds.', 'ok');
+        toast('The video starts in a few seconds.', 'ok');
         render();
-        redrawFilms(device.device_id);
+        redrawVideos(device.device_id);
     } catch (error) {
-        toast(`The film could not be chosen: ${error.message}`, 'error');
+        toast(`The video could not be chosen: ${error.message}`, 'error');
     }
+}
+
+async function setDisplayRule(select) {
+    const device = deviceById(select.dataset.device);
+    try {
+        if (await Displays.setRule(device, select.dataset.displayRule, select.value)) {
+            toast('The displays start again in a few seconds.', 'ok');
+            render();
+        }
+    } catch (error) {
+        toast(`That was not changed: ${error.message}`, 'error');
+    }
+    redrawVideos(device.device_id);
 }
 
 async function loadVideo(deviceId, filename) {
@@ -1940,6 +1985,7 @@ document.addEventListener('submit', (event) => {
 });
 
 document.addEventListener('change', (event) => {
+    if (event.target.matches?.('[data-display-rule]')) setDisplayRule(event.target);
     const input = event.target.closest?.('[data-upload-input]');
     if (!input) return;
     const deviceId = input.dataset.device;
@@ -1981,7 +2027,6 @@ document.addEventListener('drop', (event) => {
 window.addEventListener('ksync:mode', () => {
     const simple = document.documentElement.dataset.mode === 'simple';
     if (simple && route.name === 'device' && ADVANCED_TABS.has(activeTab(route.id))) switchTab('config');
-    if (state) renderDock();
 });
 
 window.addEventListener('hashchange', () => {
@@ -2004,10 +2049,13 @@ window.addEventListener('beforeunload', (event) => {
     event.returnValue = '';
 });
 
-/* Whatever moves with the film. Browsers pause this while the page is hidden. */
+/* Whatever moves with the video. Browsers pause this while the page is hidden. */
 function animate() {
-    if (state && route.name === 'grid') paintDock();
-    else if (state && route.name === 'schedule') Timeline.tick();
+    if (state) {
+        if (route.name === 'grid') paintDock();
+        else if (route.name === 'schedule') Timeline.tick();
+        Live.tick(route.name === 'grid');
+    }
     window.requestAnimationFrame(animate);
 }
 

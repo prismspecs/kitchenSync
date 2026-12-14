@@ -3,11 +3,12 @@
 <head>
     <meta charset="utf-8">
     <title>kSync</title>
+    <meta name="ksync-version" content="{{version}}">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%2314171a'/><path d='M6 16h20' stroke='%23fff' stroke-width='3'/><circle cx='16' cy='16' r='5' fill='%231d55f0' stroke='%23fff' stroke-width='3'/></svg>">
-    <script src="/static/js/look.js?v=2"></script>
-    <link rel="stylesheet" href="/static/css/app.css?v=17">
-    <link rel="stylesheet" href="/static/css/timeline.css?v=2">
+    <script src="/static/js/look.js?v={{version}}"></script>
+    <link rel="stylesheet" href="/static/css/app.css?v={{version}}">
+    <link rel="stylesheet" href="/static/css/timeline.css?v={{version}}">
 </head>
 <body>
     <div id="wallpaper" class="wallpaper" aria-hidden="true"></div>
@@ -35,20 +36,21 @@
     <section id="dock" class="dock" aria-label="Playback" hidden>
         <button type="button" class="dock-play" data-action="play-all"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M3 1l11 7-11 7z"/></svg>Play all</button>
         <button type="button" class="dock-stop" data-action="stop-all"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M2 2h12v12H2z"/></svg>Stop all</button>
-        <div class="dock-film">
-            <strong id="dockFilm"></strong>
-            <span id="dockMeta"></span>
+        <div class="dock-show">
+            <span id="dockNow"></span>
+            <div class="dock-line" id="dockLine" aria-hidden="true"><span></span></div>
+            <span id="dockLength"></span>
         </div>
-        <div class="dock-line" aria-hidden="true"><span id="dockProgress"></span></div>
         <a class="dock-edit" href="#/schedule">Edit timeline</a>
     </section>
 
     <datalist id="videoOptions"></datalist>
     <datalist id="scheduleOptions"></datalist>
 
-    <script src="/static/js/timeline.js?v=2"></script>
-    <script src="/static/js/password.js?v=1"></script>
-    <script src="/static/js/displays.js?v=1"></script>
-    <script src="/static/js/app.js?v=22"></script>
+    <script src="/static/js/timeline.js?v={{version}}"></script>
+    <script src="/static/js/password.js?v={{version}}"></script>
+    <script src="/static/js/displays.js?v={{version}}"></script>
+    <script src="/static/js/live.js?v={{version}}"></script>
+    <script src="/static/js/app.js?v={{version}}"></script>
 </body>
 </html>

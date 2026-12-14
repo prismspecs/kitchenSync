@@ -1,7 +1,7 @@
 'use strict';
 
 /*
- * kSync look: light/dark, simple/advanced, and the film behind the main page.
+ * kSync look: light/dark, simple/advanced, and the video behind the main page.
  * Loaded in <head> so the page never paints in the wrong theme or mode.
  * Decisions and reasons: .agents/skills/ksync-interface-design/SKILL.md
  */
@@ -47,7 +47,7 @@ const Look = (() => {
         },
     };
 
-    /* ---------- Film ---------- */
+    /* ---------- Video ---------- */
 
     function loadImage(url) {
         return new Promise((resolve, reject) => {
@@ -58,19 +58,24 @@ const Look = (() => {
         });
     }
 
-    /* Called on every state poll, so it does nothing unless the film changed. */
-    async function setFilm(thumbUrl) {
+    /* Called on every state poll, so it does nothing unless the video changed. */
+    async function setVideo(thumbUrl) {
         if (thumbUrl === wallpaperUrl) return;
         wallpaperUrl = thumbUrl;
         let picture = null;
         try {
             if (thumbUrl) picture = await loadImage(`${thumbUrl}&size=wall`);
         } catch {
-            // This computer has no copy of the film. Plain paper is fine.
+            // This computer has no copy of the video. Plain paper is fine.
         }
         if (wallpaperUrl !== thumbUrl) return;
-        if (picture) picture.alt = '';
-        document.getElementById('wallpaper')?.replaceChildren(...(picture ? [picture] : []));
+        // The moving picture of live.js lies on top of this one.
+        const wall = document.getElementById('wallpaper');
+        wall?.querySelector('img')?.remove();
+        if (picture) {
+            picture.alt = '';
+            wall?.prepend(picture);
+        }
     }
 
     root.dataset.mode = recall('mode') === 'advanced' ? 'advanced' : 'simple';
@@ -82,5 +87,5 @@ const Look = (() => {
         if (control) toggles[control.dataset.look]();
     });
 
-    return { setFilm };
+    return { setVideo };
 })();
