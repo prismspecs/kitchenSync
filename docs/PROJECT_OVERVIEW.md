@@ -98,6 +98,9 @@ Ways to change config on a device:
 2. SSH and edit `ksync.ini` directly, then restart the service.
 3. USB stick with `ksync.ini` at its root (takes priority at boot).
 
+The web UI asks other devices for a password (`src/remote/login.py`); the computer it
+runs on needs none. The screens' own UDP port 5006 has no such protection.
+
 Code updates: web UI "Update" button → `git pull && reboot` on the device.
 
 ## Network

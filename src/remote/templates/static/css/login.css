@@ -1,0 +1,80 @@
+/* The login. Same line and same stop as the idle screen and the timeline. */
+
+.door {
+    justify-content: center;
+    overflow-x: hidden;
+}
+
+.door main {
+    width: min(100% - 48px, 380px);
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    /* The line below stays in the middle of the page. */
+    min-height: 50vh;
+    justify-content: flex-end;
+    padding: 32px 0 44px;
+}
+
+.door h1 {
+    font-size: clamp(72px, 20vw, 112px);
+    font-weight: 500;
+    line-height: 1;
+    letter-spacing: -0.02em;
+    margin: 0 0 28px -5px;
+}
+
+.door-form,
+.door-closed {
+    display: grid;
+    gap: 8px;
+    justify-items: start;
+}
+
+.door-form label {
+    color: var(--muted);
+}
+
+.door-form input {
+    width: 100%;
+    min-height: 48px;
+    padding: 0 14px;
+    font-size: 17px;
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-sm);
+}
+
+.door-error {
+    color: var(--red);
+    min-height: 1.45em;
+}
+
+.door-closed p {
+    font-size: 17px;
+    color: var(--ink-2);
+    margin-bottom: 8px;
+}
+
+.door[data-password="unset"] .door-form,
+.door[data-password="set"] .door-closed {
+    display: none;
+}
+
+.door-line {
+    position: relative;
+    height: 2px;
+    background: var(--ink);
+    margin-bottom: 38vh;
+}
+
+.door-line span {
+    position: absolute;
+    left: max(24px, 50% - 190px);
+    top: 50%;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: var(--accent);
+    transform: translateY(-50%);
+}

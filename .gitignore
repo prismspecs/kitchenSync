@@ -135,6 +135,8 @@ logs/
 # Each leader owns its timeline. A tracked copy would block git pull.
 /schedule.json
 schedule.json.bak
+# The web page's password
+/.ksync_login*
 config.ini.bak
 *.tmp
 

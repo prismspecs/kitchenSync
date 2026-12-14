@@ -8,7 +8,7 @@ let latestState = null;
 
 const REFRESH_ICON_SVG = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6"></path><path d="M1 20v-6h6"></path><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>`;
 
-console.log('remote.js v17 loaded');
+console.log('remote.js v18 loaded');
 async function postJson(path, payload) {
     const response = await fetch(path, {
         method: 'POST',
@@ -1065,6 +1065,7 @@ async function refresh() {
     if (isEditingForm()) return;
     try {
         const response = await fetch('/api/state');
+        if (response.status === 401) window.location.reload(); // shows the login
         const state = await response.json();
         renderState(state);
     } catch (err) {

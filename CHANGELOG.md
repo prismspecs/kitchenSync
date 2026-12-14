@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### A Password for the Web Page (2026-12-14)
+
+- **Other devices now need a password to open the web UI.** The computer that runs the controller does not. Behaviour change: until a password is set, phones and other computers are turned away. Set one under Password in the top bar, or with `python3 src/remote/controller.py --set-password` on a controller without a screen.
+- One check (`_may_enter`) stands in front of every route, Classic UI included. Only the styles, scripts and fonts are open.
+- Screens cannot log in, so the controller hands each one a signed link for the film or timeline it should fetch, valid for 12 hours (`Login.link`). Devices need no update for this.
+- Requests from other websites are refused, so a page open in the same browser cannot press Play or Stop through `localhost`.
+- Wrong tries are slowed down per device after five. A login lasts 30 days, survives a controller restart, and ends when the password changes.
+- The password is stored hashed in `.ksync_login`, which is not in git. `ksync_webui.ini` is.
+- The controller finds its own address by asking for the way to the device, so uploads also work at a venue without internet.
+- **What it does not do**: the page is plain HTTP, and screens still obey anyone who can send UDP to port 5006 on the same network. Give a show its own WiFi.
+- Code: `src/remote/login.py`, `login.html`, `password.js`. Tests: `tests/test_login.py`.
+
 ### New Leaders Start With No Cues (2026-12-14)
 
 - `schedule.json` is no longer in git. It held 30 MIDI test cues that every leader would have sent to a plugged-in MIDI box, now that MIDI needs no switch. They are kept as `examples/relay_test_schedule.json`.
@@ -34,7 +46,8 @@
 - The same flaw existed in other places, all fixed: an upload's file name could write outside the media folder, deleting a film could delete any file (controller, leaders and collaborators), a collaborator's film download could write anywhere, and `/video_file` could stream any file.
 - **The film download also handed out kSync's own files by plain name**: `GET /api/media/download?filename=ksync_webui.ini` returned the WiFi passwords, because the search for a film includes kSync's folder. Deleting had the same gap (`leader.py`). File names from the network must now be those of films (`is_film_name`) in the controller, leaders and collaborators.
 - **WiFi passwords no longer reach the browser.** `/api/state` listed them in plain text. They are masked, and saving an untouched field keeps the password. They are also kept out of the logs, which the web UI shows.
-- Still open: the web UI has no login, and devices exchange settings over the local network unencrypted.
+- **The controller no longer looks on external drives.** It listed the films in the top folder of any drive plugged into its computer, and the page could play or delete them. Only a stick with a `ksync.ini` on it counts now. Screens still play from any stick.
+- Still open: devices exchange settings over the local network unencrypted.
 
 ### Settings Page Reorganised, Cue Outputs Automatic (2026-12-14)
 
@@ -42,7 +55,7 @@
 - **Settings are grouped and ordered** from everyday (screen, sound, cue outputs, venue WiFi) to specialist, which moved to an Advanced tab: files, picture size, kSync network, finding faults, sync, sync tuning. Each has a plain name and a line of help. One Save covers both tabs and sends only what changed.
 - **Leaders restart kSync by themselves after a changed setting**, as collaborators always have. Most leader settings were saved without taking effect until someone restarted it.
 - Uploading moved from above the settings into the Films tab.
-- Cache-busters are `app.css?v=15` / `app.js?v=20` / `timeline.css?v=2` / `timeline.js?v=2` / `look.js?v=2`. Tests: `tests/test_leader_transport.py`, `tests/test_screen_keeper.py`, and additions to the controller and networking tests.
+- Cache-busters are `app.css?v=16` / `app.js?v=21` / `timeline.css?v=2` / `timeline.js?v=2` / `look.js?v=2`. Tests: `tests/test_leader_transport.py`, `tests/test_screen_keeper.py`, and additions to the controller and networking tests.
 
 ### Web UI: Stock AI Styling Removed (2026-12-14)
 

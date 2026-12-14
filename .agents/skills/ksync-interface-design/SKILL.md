@@ -63,6 +63,8 @@ References they chose, and what they liked in each:
 | 2026-12-14 | In the editor blue means the running show and ink means where you are working. Touching the line lets go of the show; "Back to the show" takes hold again | Agent |
 | 2026-12-14 | Lanes name themselves from the message and can be renamed. A bar runs from "on" to "off"; a name turns blue while its thing is on | Agent |
 | 2026-12-14 | Films cannot be switched with one click in the editor, as in draft C, because that restarts the show. "Change film" leads to the films of the leader | Agent |
+| 2026-12-14 | The computer that runs kSync never asks for a password, so nothing changes for whoever sits there. Other devices are turned away until one is set, with the way to set it | Agent |
+| 2026-12-14 | The login looks like the idle screen: the name, the line, the blue stop | Agent |
 | 2026-12-14 | Light and dark both exist, following the system until the visitor picks one | Agent; owner unsure it matters |
 | 2026-12-14 | Simple speaks in words, Advanced adds the numbers. Advanced adds; it does not move things | Agent |
 
@@ -131,6 +133,7 @@ should disappear in Simple with the class `adv`; there is no other mechanism.
 | This computer | only when no leader is on the network | always |
 | Films panel | thumbnail, title, length, Choose, add a film | file name, size, codec, resolution, location, Load again |
 | Playback bar | Play all, Stop all, film, where it is, Edit timeline | file name |
+| Password | all of it | nothing |
 | Timeline editor | everything, lanes included | each cue's message under its name, MIDI channel, snap step, drift lane, screen details |
 | Settings page | Settings tab (screen, sound, cue outputs, venue WiFi) and Films tab | Advanced tab, Logs tab, role and address, live numbers, refresh buttons, reset |
 

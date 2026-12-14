@@ -155,6 +155,7 @@ function esc(value) {
 function readRoute() {
     const hash = window.location.hash || '#/';
     if (hash === '#/schedule') return { name: 'schedule' };
+    if (hash === '#/password') return { name: 'password' };
     const match = hash.match(/^#\/device\/(.+)$/);
     if (match) {
         return { name: 'device', id: decodeURIComponent(match[1]) };
@@ -354,6 +355,10 @@ async function refresh() {
 
     try {
         const response = await fetch('/api/state', { cache: 'no-store' });
+        if (response.status === 401) {
+            loggedOut();
+            return;
+        }
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         state = await response.json();
         stateReceivedAt = performance.now();
@@ -380,6 +385,16 @@ async function refresh() {
     }
 }
 
+/* The login ran out or the password changed. Reloading shows the login, but not
+   at the cost of unsaved work. */
+function loggedOut() {
+    if (!formDirty && !Timeline.isDirty()) {
+        window.location.reload();
+    } else if (toastEl.hidden) {
+        toast('You were logged out. Log in to kSync in a new tab, then save here.', 'error');
+    }
+}
+
 function setConnection(ok) {
     connected = ok;
     if (!ok) renderTopbar();
@@ -399,6 +414,8 @@ function render() {
         renderDetail();
     } else if (route.name === 'schedule') {
         Timeline.render();
+    } else if (route.name === 'password') {
+        Password.render();
     } else {
         renderGrid();
     }

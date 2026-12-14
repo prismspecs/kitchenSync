@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import getpass
 import hashlib
 import json
 import os
@@ -13,7 +14,7 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from urllib.parse import parse_qs, urlparse, quote, unquote
+from urllib.parse import parse_qs, urlparse, unquote
 import socket
 
 # Add parent directory to path to allow importing from src
@@ -23,6 +24,9 @@ from config.manager import ConfigManager
 from core.logger import enable_system_logging, log_info, log_warning, log_file_paths
 from core.schedule import ScheduleError, validate_schedule_cues
 from networking.communication import CommandManager, SyncBroadcaster
+from remote.login import (
+    SESSION_SECONDS, WAIT_SECONDS, Login, TooManyTries, is_from_another_site, is_this_computer,
+)
 from video.file_manager import VideoFileManager, is_film_name
 
 
@@ -50,8 +54,16 @@ command_manager = CommandManager()
 sync_broadcaster = SyncBroadcaster()
 sync_broadcaster.leader_id = LOCAL_LEADER_ID
 
-# Anyone on the network can open the web UI, so it never receives these. A save
-# that sends the mask back means "unchanged".
+# Its own file: ksync_webui.ini is in git. No .json ending, since those are
+# offered as timelines.
+login = Login(Path(".ksync_login"))
+SESSION_COOKIE = "ksync_session"
+# A screen can open these with the link it was sent, see Login.link.
+LINKED_PATHS = {"/api/media/download", "/api/schedule/download"}
+MAX_JSON_BYTES = 1024 * 1024
+
+# The browser never receives these. A save that sends the mask back means
+# "unchanged".
 SECRET_KEYS = {"wifi_password", "hotspot_password"}
 SECRET_MASK = "••••••••"
 
@@ -183,17 +195,26 @@ def _schedule_draft_path(device_id: str) -> Path:
     return SCHEDULE_DRAFT_DIR / f"{device_id}.json"
 
 
-def _controller_source_url(device_id: str) -> Optional[str]:
-    """Return an address the target leader can use to pull its schedule draft."""
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        sock.connect(("8.8.8.8", 80))
-        host = sock.getsockname()[0]
-    except OSError:
-        return None
-    finally:
-        sock.close()
-    return f"http://{host}:8080/api/schedule/download?device_id={quote(device_id)}"
+def _own_address(device_id: str = "") -> Optional[str]:
+    """This computer's address as the device sees it, or None if offline."""
+    known = command_manager.collaborators.get(device_id, {}).get("ip")
+    # Connecting a UDP socket sends nothing. It only picks the way out. A venue
+    # network may have no way to the internet, so the device comes first.
+    for target in filter(None, (known, "8.8.8.8")):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            try:
+                sock.connect((target, 80))
+                return sock.getsockname()[0]
+            except OSError:
+                continue
+    return None
+
+
+def _link_for_device(device_id: str, path: str, /, **query: str) -> Optional[str]:
+    """Return a link with which the device can fetch one thing from here."""
+    host = _own_address(device_id)
+    return f"http://{host}:8080{login.link(path, **query)}" if host else None
+
 
 TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
 
@@ -809,9 +830,11 @@ class RemoteHandler(BaseHTTPRequestHandler):
         if config.debug_mode or config.enable_system_logging:
             super().log_message(format, *args)
 
-    def _send_json(self, payload: Dict[str, Any], status: int = 200) -> None:
+    def _send_json(self, payload: Dict[str, Any], status: int = 200, cookie: str = "") -> None:
         self.send_response(status)
         self.send_header("Content-type", "application/json")
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
         self.end_headers()
         self.wfile.write(json.dumps(payload).encode())
 
@@ -864,13 +887,92 @@ class RemoteHandler(BaseHTTPRequestHandler):
                 remaining -= len(chunk)
 
     def _read_json_body(self) -> Dict[str, Any]:
-        length = int(self.headers.get("Content-Length", "0"))
-        if length <= 0:
-            return {}
         try:
-            return json.loads(self.rfile.read(length).decode())
-        except json.JSONDecodeError:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= MAX_JSON_BYTES:
+                return {}
+            payload = json.loads(self.rfile.read(length).decode())
+        except ValueError:
             return {}
+        return payload if isinstance(payload, dict) else {}
+
+    # ---------- Login ----------
+
+    def _is_logged_in(self) -> bool:
+        if is_this_computer(self.client_address[0], self.headers):
+            return True
+        for cookie in (self.headers.get("Cookie") or "").split(";"):
+            name, _, value = cookie.strip().partition("=")
+            if name == SESSION_COOKIE:
+                return login.is_session(value)
+        return False
+
+    def _may_enter(self) -> bool:
+        """The only door: every request passes here before any route is looked
+        at. Returns False if the request was refused and has been answered."""
+        path = urlparse(self.path).path
+        if self.command != "GET" and is_from_another_site(self.headers):
+            self._send_json({"status": "error", "message": "This request came from another website"}, status=403)
+            return False
+        if self._is_logged_in():
+            return True
+        if self.command == "GET":
+            if path.startswith("/static/"):
+                return True
+            if path in LINKED_PATHS and login.is_link(self.path):
+                return True
+            if path in ("/", "/classic"):
+                self._send_page("login.html", status=401)
+                return False
+        if self.command == "POST" and path == "/api/login":
+            return True
+        self._send_json({"status": "error", "message": "Log in first"}, status=401)
+        return False
+
+    def _send_page(self, template_name: str, status: int = 200) -> None:
+        page = (TEMPLATE_DIR / template_name).read_text(encoding="utf-8")
+        page = page.replace("{{password}}", "set" if login.has_password else "unset")
+        self.send_response(status)
+        self.send_header("Content-type", "text/html; charset=utf-8")
+        # The same address shows the login or the page.
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(page.encode("utf-8"))
+
+    def _session_cookie(self) -> str:
+        return f"{SESSION_COOKIE}={login.new_session()}; Path=/; Max-Age={SESSION_SECONDS}; HttpOnly; SameSite=Lax"
+
+    def _knows_password(self, password: object) -> bool:
+        """Check a password. If it is wrong, the request has been answered."""
+        try:
+            if login.check(password, self.client_address[0]):
+                return True
+        except TooManyTries:
+            self._send_json(
+                {"status": "error", "message": f"Too many tries. Wait {WAIT_SECONDS} seconds, then try again."},
+                status=429,
+            )
+            return False
+        log_warning(f"Wrong web UI password from {self.client_address[0]}", component="remote")
+        self._send_json({"status": "error", "message": "That is not the password"}, status=403)
+        return False
+
+    def _handle_login(self, payload: Dict[str, Any]) -> None:
+        if self._knows_password(payload.get("password")):
+            self._send_json({"status": "ok"}, cookie=self._session_cookie())
+
+    def _handle_new_password(self, payload: Dict[str, Any]) -> None:
+        # On this computer a forgotten password can simply be replaced.
+        local = is_this_computer(self.client_address[0], self.headers)
+        if not local and not self._knows_password(payload.get("current")):
+            return
+        try:
+            login.set_password(payload.get("password"))
+        except (ValueError, OSError) as exc:
+            self._send_json({"status": "error", "message": str(exc)}, status=400)
+            return
+        log_info("Web UI password changed", component="remote")
+        self._send_json({"status": "ok"}, cookie=self._session_cookie())
 
     def _handle_upload(self):
         """Handle multipart/form-data upload"""
@@ -923,13 +1025,6 @@ class RemoteHandler(BaseHTTPRequestHandler):
             if target_device_id and target_device_id != LOCAL_LEADER_ID:
                 log_info(f"Triggering automatic sync for {filename} to {target_device_id}", "remote")
 
-                s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-                try:
-                    s.connect(("8.8.8.8", 80))
-                    leader_ip = s.getsockname()[0]
-                finally:
-                    s.close()
-
                 _set_transfer_job(TransferJob(device_id=target_device_id, filename=filename, status="transferring"))
                 started_at = time.time()
 
@@ -937,7 +1032,7 @@ class RemoteHandler(BaseHTTPRequestHandler):
                     {
                         "type": "file_upload_notify",
                         "filename": filename,
-                        "source_url": f"http://{leader_ip}:8080/api/media/download?filename={quote(filename)}",
+                        "source_url": _link_for_device(target_device_id, "/api/media/download", filename=filename),
                         "target_device_id": target_device_id
                     },
                     target_pi=target_device_id
@@ -1047,18 +1142,11 @@ class RemoteHandler(BaseHTTPRequestHandler):
                 transfer_started_at = time.time()
 
                 # Trigger file sync to the target device
-                s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-                try:
-                    s.connect(("8.8.8.8", 80))
-                    leader_ip = s.getsockname()[0]
-                finally:
-                    s.close()
-
                 command_manager.send_command(
                     {
                         "type": "file_upload_notify",
                         "filename": output_filename,
-                        "source_url": f"http://{leader_ip}:8080/api/media/download?filename={quote(output_filename)}",
+                        "source_url": _link_for_device(target_device_id, "/api/media/download", filename=output_filename),
                         "target_device_id": target_device_id,
                     },
                     target_pi=target_device_id,
@@ -1099,16 +1187,23 @@ class RemoteHandler(BaseHTTPRequestHandler):
         })
 
     def do_GET(self):
+        if self._may_enter():
+            self._get()
+
+    def do_POST(self):
+        if self._may_enter():
+            self._post()
+
+    def do_DELETE(self):
+        if self._may_enter():
+            self._delete()
+
+    def _get(self):
         parsed_path = urlparse(self.path)
         path = parsed_path.path
 
         if path in ("/", "/classic"):
-            template_name = "index.html" if path == "/" else "classic.html"
-            self.send_response(200)
-            self.send_header("Content-type", "text/html")
-            self.end_headers()
-            with open(TEMPLATE_DIR / template_name, "rb") as f:
-                self.wfile.write(f.read())
+            self._send_page("index.html" if path == "/" else "classic.html")
             return
 
         if path.startswith("/static/"):
@@ -1126,6 +1221,15 @@ class RemoteHandler(BaseHTTPRequestHandler):
                     self.wfile.write(f.read())
                 return
             self.send_error(404)
+            return
+
+        if path == "/api/access":
+            address = _own_address()
+            self._send_json({
+                "has_password": login.has_password,
+                "this_computer": is_this_computer(self.client_address[0], self.headers),
+                "address": f"http://{address}:8080" if address else None,
+            })
             return
 
         if path in ["/state", "/json", "/api/state"]:
@@ -1192,7 +1296,7 @@ class RemoteHandler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "image/jpeg")
             self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "public, max-age=3600")
+            self.send_header("Cache-Control", "private, max-age=3600")
             self.end_headers()
             self.wfile.write(data)
             return
@@ -1283,7 +1387,7 @@ class RemoteHandler(BaseHTTPRequestHandler):
 
         self.send_error(404)
 
-    def do_DELETE(self):
+    def _delete(self):
         parsed_path = urlparse(self.path)
         action = parsed_path.path.strip("/")
         
@@ -1312,7 +1416,7 @@ class RemoteHandler(BaseHTTPRequestHandler):
 
         self.send_error(404)
 
-    def do_POST(self):
+    def _post(self):
         parsed_path = urlparse(self.path)
         action = parsed_path.path.strip("/")
         query = parse_qs(parsed_path.query)
@@ -1332,6 +1436,18 @@ class RemoteHandler(BaseHTTPRequestHandler):
             return
 
         payload = self._read_json_body()
+
+        if action == "api/login":
+            self._handle_login(payload)
+            return
+
+        if action == "api/login/password":
+            self._handle_new_password(payload)
+            return
+
+        if action == "api/logout":
+            self._send_json({"status": "ok"}, cookie=f"{SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
+            return
 
         if action == "api/schedule/request":
             device_id = payload.get("device_id") or _find_real_leader()
@@ -1362,7 +1478,7 @@ class RemoteHandler(BaseHTTPRequestHandler):
             try:
                 cues = validate_schedule_cues(payload.get("cues"))
                 draft_path = _schedule_draft_path(device_id)
-                source_url = _controller_source_url(device_id)
+                source_url = _link_for_device(device_id, "/api/schedule/download", device_id=device_id)
                 if not source_url:
                     raise ScheduleError("The controller could not determine an address for the leader")
                 draft_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1421,18 +1537,11 @@ class RemoteHandler(BaseHTTPRequestHandler):
                 self._send_json({"status": "error", "message": "device_id and filename required"}, status=400)
                 return
             
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            try:
-                s.connect(("8.8.8.8", 80))
-                leader_ip = s.getsockname()[0]
-            finally:
-                s.close()
-                
             command_manager.send_command(
                 {
                     "type": "file_upload_notify",
                     "filename": filename,
-                    "source_url": f"http://{leader_ip}:8080/api/media/download?filename={quote(filename)}",
+                    "source_url": _link_for_device(device_id, "/api/media/download", filename=filename),
                     "target_device_id": device_id
                 },
                 target_pi=device_id
@@ -1826,7 +1935,23 @@ def start_remote():
     log_info(f"Default video from config: {cluster_state.current_video}", component="remote")
 
 
+def ask_for_password() -> int:
+    """Set the password from a terminal, for a controller without a screen."""
+    try:
+        password = getpass.getpass("New password for the kSync web page: ")
+        if getpass.getpass("Once more: ") != password:
+            raise ValueError("The two were not the same")
+        login.set_password(password)
+    except (ValueError, OSError) as exc:
+        print(f"{exc}. Nothing was changed.")
+        return 1
+    print("Saved. Devices that were logged in have to log in again.")
+    return 0
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--set-password"]:
+        sys.exit(ask_for_password())
     try:
         start_remote()
         while True:

@@ -120,7 +120,10 @@ the X root window. The video window covers it; nothing has to show or hide it.
 8. Never commit a device `ksync.ini` or `schedule.json` (gitignored; collision bricks `git pull`).
 9. USB-stick provisioning (ksync.ini at USB root) keeps working.
 10. File names from the network pass `is_film_name`, and the web server serves only
-   `templates/static` and the media inventory. It has no login.
+   `templates/static` and the media inventory. Every route is behind `_may_enter`: this
+   computer, a session, or for the two download routes a signed link. Build every
+   `source_url` with `_link_for_device`, or the device gets a 401. Port 5006 itself
+   has no login: anyone on the network can command the screens.
 11. Sync quality claims come from `logs/sync_deviation.csv` or glass footage — never eyes.
 
 ## Known weak points (honest, as of 2026-07-06)

@@ -56,7 +56,8 @@ DISPLAY=:0 ./.venv/bin/python3 collaborator.py --config collaborator_config.ini 
 ```bash
 ./.venv/bin/python3 src/remote/controller.py
 ```
-Available at `http://<pi-ip>:8080`
+Available at `http://localhost:8080`, and for other devices once a password is set (see
+Remote Control below).
 
 ## Documentation
 
@@ -124,7 +125,9 @@ kSync includes a web-based remote controller for cluster management:
 ```bash
 python3 src/remote/controller.py
 ```
-Available at `http://<pi-ip>:8080`
+Open `http://localhost:8080` on that computer. To use a phone or another computer,
+set a password there first: **Password** in the top bar, or
+`python3 src/remote/controller.py --set-password`. Then open `http://<its-ip>:8080`.
 
 The landing page is a device grid with live video thumbnails (status, role,
 latency, current video). Clicking a device opens its media sidebar, where its

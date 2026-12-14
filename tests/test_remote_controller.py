@@ -166,7 +166,7 @@ class TestRemoteController(unittest.TestCase):
             "wifi_password": controller.SECRET_MASK, "hotspot_password": "new-password", "wifi_ssid": "Venue",
         }}
         with patch.object(controller.command_manager, "send_command", lambda msg, **_: sent.append(msg)):
-            handler.do_POST()
+            handler._post()
         self.assertEqual(sent[0]["updates"], {"hotspot_password": "new-password", "wifi_ssid": "Venue"})
 
     def test_thumbnail_sizes_are_cached_apart_and_limited_to_known_names(self):
