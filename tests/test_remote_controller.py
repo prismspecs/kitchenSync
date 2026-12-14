@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import json
 import sys
 import tempfile
 import unittest
@@ -54,6 +55,99 @@ class TestRemoteController(unittest.TestCase):
                 self.assertEqual(controller._find_media_path("clip.mp4"), clip)
                 self.assertIsNone(controller._find_media_path("../clip.mp4"))
                 self.assertIsNone(controller._find_media_path("missing.mp4"))
+
+    def test_static_files_never_come_from_outside_the_static_folder(self):
+        """GET /static/../../controller.py once returned the source, and the
+        same trick reached config files with WiFi passwords."""
+        self.assertIsNotNone(controller._find_static_path("/static/js/app.js"))
+        for path in (
+            "/static/../../controller.py",
+            "/static/..%2f..%2fcontroller.py",
+            "/static/%2e%2e/index.html",
+            "/static//etc/passwd",
+            "/static/",
+            "/static/js/missing.js",
+            "/static/\0",
+        ):
+            with self.subTest(path=path):
+                self.assertIsNone(controller._find_static_path(path))
+
+    def test_filenames_from_the_network_cannot_leave_the_media_folder(self):
+        for name in ("../ksync.ini", "/etc/passwd", "a/b.mp4", "..", "", None, "a\\b.mp4", "a\0.mp4"):
+            with self.subTest(name=name):
+                self.assertFalse(controller.is_plain_filename(name))
+        self.assertTrue(controller.is_plain_filename("My film (final).mp4"))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            media = Path(tmpdir) / "media"
+            media.mkdir()
+            outside = Path(tmpdir) / "ksync.ini"
+            outside.write_text("keep me")
+            manager = controller.VideoFileManager()
+            manager.fallback_sources = [str(media)]
+            with patch.object(manager, "_get_usb_mount_points", lambda: []):
+                self.assertFalse(manager.delete_video("../ksync.ini"))
+            self.assertTrue(outside.exists())
+
+    def test_wifi_passwords_never_reach_the_browser(self):
+        snapshot = {"role": "leader", "values": {
+            "wifi_ssid": "Venue", "wifi_password": "hunter22", "hotspot_password": "",
+        }}
+        public = controller.without_secrets(snapshot)
+        self.assertEqual(public["values"]["wifi_password"], controller.SECRET_MASK)
+        self.assertEqual(public["values"]["hotspot_password"], "")
+        self.assertEqual(public["values"]["wifi_ssid"], "Venue")
+        # The stored copy keeps the real one.
+        self.assertEqual(snapshot["values"]["wifi_password"], "hunter22")
+
+    def test_no_device_password_is_in_the_page_state(self):
+        reported = {
+            "role": "collaborator", "updated_at": controller.time.time(),
+            "values": {"wifi_password": "hunter22", "hotspot_password": "hunter23"},
+        }
+        with patch.dict(controller.config_snapshots, {"long-wall": reported}), \
+                patch.dict(controller.config_messages, {"no-config-yet": {"updated_at": controller.time.time()}}):
+            state = controller.build_ui_state()
+        devices = {device["device_id"]: device for device in state["devices"]}
+        self.assertEqual(devices["long-wall"]["config"]["values"]["wifi_password"], controller.SECRET_MASK)
+        self.assertIsNone(devices["no-config-yet"]["config"])
+        self.assertNotIn("hunter2", json.dumps(state))
+
+    def test_saving_an_untouched_password_field_keeps_the_password(self):
+        sent = []
+        handler = controller.RemoteHandler.__new__(controller.RemoteHandler)
+        handler.path = "/api/config/save"
+        handler._send_json = MagicMock()
+        handler._read_json_body = lambda: {"device_id": "long-wall", "updates": {
+            "wifi_password": controller.SECRET_MASK, "hotspot_password": "new-password", "wifi_ssid": "Venue",
+        }}
+        with patch.object(controller.command_manager, "send_command", lambda msg, **_: sent.append(msg)):
+            handler.do_POST()
+        self.assertEqual(sent[0]["updates"], {"hotspot_password": "new-password", "wifi_ssid": "Venue"})
+
+    def test_thumbnail_sizes_are_cached_apart_and_limited_to_known_names(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            clip = Path(tmpdir) / "clip.mp4"
+            clip.write_bytes(b"not really a video")
+
+            def fake_generate(source, target, size="card"):
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(size.encode())
+                return True
+
+            with patch.object(controller, "THUMBNAIL_DIR", Path(tmpdir) / "thumbs"), \
+                    patch.object(controller, "_find_media_path", lambda name: clip), \
+                    patch.object(controller, "_generate_thumbnail", side_effect=fake_generate) as generate:
+                card = controller.get_thumbnail_path("clip.mp4")
+                wall = controller.get_thumbnail_path("clip.mp4", "wall")
+                self.assertEqual(card.read_bytes(), b"card")
+                self.assertEqual(wall.read_bytes(), b"wall")
+
+                controller.get_thumbnail_path("clip.mp4", "wall")
+                self.assertEqual(generate.call_count, 2)
+
+                self.assertIsNone(controller.get_thumbnail_path("clip.mp4", "../../etc"))
+                self.assertEqual(generate.call_count, 2)
 
     def test_find_media_path_serves_new_file_before_inventory_scan(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -185,6 +279,22 @@ class TestRemoteController(unittest.TestCase):
         leader = next(device for device in state["devices"] if device["device_id"] == "leader-1")
         self.assertEqual(leader["role"], "leader")
         self.assertEqual(leader["last_seen"], 1234.0)
+
+    def test_the_reported_position_counts_on_until_the_next_report(self):
+        info = {"is_playing": True, "position": 30.0, "duration": 33.0, "position_at": 100.0}
+        with patch.object(controller.time, "time", lambda: 102.0):
+            self.assertEqual(controller.film_position(info), 32.0)
+        with patch.object(controller.time, "time", lambda: 105.0):
+            self.assertEqual(controller.film_position(info), 2.0)
+
+    def test_no_position_when_stopped_silent_or_from_an_older_version(self):
+        now = {"is_playing": True, "position": 1.0, "duration": 33.0, "position_at": 100.0}
+        with patch.object(controller.time, "time", lambda: 101.0):
+            self.assertIsNone(controller.film_position({**now, "is_playing": False}))
+            self.assertIsNone(controller.film_position({"is_playing": True}))
+            self.assertIsNone(controller.film_position({}))
+        with patch.object(controller.time, "time", lambda: 160.0):
+            self.assertIsNone(controller.film_position(now))
 
     def test_start_remote_starts_listener_before_latency_probing(self):
         call_order = []

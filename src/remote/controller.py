@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from urllib.parse import parse_qs, urlparse, quote
+from urllib.parse import parse_qs, urlparse, quote, unquote
 import socket
 
 # Add parent directory to path to allow importing from src
@@ -21,8 +21,9 @@ sys.path.append(str(Path(__file__).resolve().parent.parent))
 
 from config.manager import ConfigManager
 from core.logger import enable_system_logging, log_info, log_warning, log_file_paths
+from core.schedule import ScheduleError, validate_schedule_cues
 from networking.communication import CommandManager, SyncBroadcaster
-from video.file_manager import VideoFileManager
+from video.file_manager import VideoFileManager, is_plain_filename
 
 
 @dataclass
@@ -44,6 +45,11 @@ command_manager = CommandManager()
 sync_broadcaster = SyncBroadcaster()
 sync_broadcaster.leader_id = LOCAL_LEADER_ID
 
+# Anyone on the network can open the web UI, so it never receives these. A save
+# that sends the mask back means "unchanged".
+SECRET_KEYS = {"wifi_password", "hotspot_password"}
+SECRET_MASK = "••••••••"
+
 config_snapshots: Dict[str, Dict[str, Any]] = {}
 config_messages: Dict[str, Dict[str, Any]] = {}
 
@@ -53,6 +59,12 @@ log_events: Dict[str, threading.Event] = {}
 
 # Media state cache
 media_snapshots: Dict[str, List[Dict[str, Any]]] = {}
+
+# Leader schedule state. Drafts live in ignored media storage so the web UI can
+# serve them to the leader over HTTP instead of fragmenting a large schedule in UDP.
+schedule_snapshots: Dict[str, Dict[str, Any]] = {}
+schedule_events: Dict[str, threading.Event] = {}
+SCHEDULE_DRAFT_DIR = Path("media/.schedule_drafts")
 
 # Conversion job tracking
 @dataclass
@@ -70,6 +82,15 @@ _conversion_jobs: Dict[str, ConversionJob] = {}
 _conversion_jobs_lock = threading.Lock()
 CONVERT_TMP = Path("media/.convert_tmp")
 THUMBNAIL_DIR = Path("media/.thumbnails")
+# "card" is the 16:9 tile. "wall" is the web UI's wallpaper: larger, and not
+# padded, so a portrait film does not bring black bars with it.
+THUMBNAIL_FILTERS = {
+    "card": (
+        "thumbnail,scale=640:360:force_original_aspect_ratio=decrease,"
+        "pad=640:360:(ow-iw)/2:(oh-ih)/2"
+    ),
+    "wall": "thumbnail,scale=w='min(1600,iw)':h=-2",
+}
 _thumbnail_lock = threading.Lock()
 
 
@@ -150,6 +171,25 @@ def compute_latency_compensation(avg_rtt: float, enabled: bool, latency_factor: 
         return 0.0
     return avg_rtt * latency_factor
 
+
+def _schedule_draft_path(device_id: str) -> Path:
+    if not isinstance(device_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,96}", device_id):
+        raise ValueError("Invalid device ID")
+    return SCHEDULE_DRAFT_DIR / f"{device_id}.json"
+
+
+def _controller_source_url(device_id: str) -> Optional[str]:
+    """Return an address the target leader can use to pull its schedule draft."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("8.8.8.8", 80))
+        host = sock.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        sock.close()
+    return f"http://{host}:8080/api/schedule/download?device_id={quote(device_id)}"
+
 TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
 
 
@@ -201,6 +241,16 @@ def list_available_schedules() -> list[str]:
     )
 
 
+def _find_static_path(url_path: str) -> Optional[Path]:
+    """Return a file inside templates/static, never anything outside it."""
+    static_root = (TEMPLATE_DIR / "static").resolve()
+    try:
+        path = (TEMPLATE_DIR / unquote(url_path).lstrip("/")).resolve()
+    except (OSError, ValueError):
+        return None
+    return path if path.is_relative_to(static_root) and path.is_file() else None
+
+
 def _find_media_path(filename: str) -> Optional[Path]:
     """Return a local media file for an exact, basename-only filename."""
     try:
@@ -228,21 +278,19 @@ def _find_media_path(filename: str) -> Optional[Path]:
     return None
 
 
-def _thumbnail_cache_path(source: Path) -> Path:
+def _thumbnail_cache_path(source: Path, size: str = "card") -> Path:
     stat = source.stat()
     key = hashlib.sha256(
         f"{source.resolve()}|{stat.st_mtime_ns}|{stat.st_size}".encode()
     ).hexdigest()[:24]
-    return THUMBNAIL_DIR / f"{key}.jpg"
+    suffix = "" if size == "card" else f"-{size}"
+    return THUMBNAIL_DIR / f"{key}{suffix}.jpg"
 
 
-def _generate_thumbnail(source: Path, target: Path) -> bool:
+def _generate_thumbnail(source: Path, target: Path, size: str = "card") -> bool:
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(f".{target.stem}-{uuid.uuid4().hex}.jpg")
-    video_filter = (
-        "thumbnail,scale=640:360:force_original_aspect_ratio=decrease,"
-        "pad=640:360:(ow-iw)/2:(oh-ih)/2"
-    )
+    video_filter = THUMBNAIL_FILTERS[size]
 
     for seek in ("1", "0"):
         try:
@@ -270,13 +318,15 @@ def _generate_thumbnail(source: Path, target: Path) -> bool:
     return False
 
 
-def get_thumbnail_path(filename: str) -> Optional[Path]:
+def get_thumbnail_path(filename: str, size: str = "card") -> Optional[Path]:
+    if size not in THUMBNAIL_FILTERS:
+        return None
     source = _find_media_path(filename)
     if not source:
         return None
 
     try:
-        target = _thumbnail_cache_path(source)
+        target = _thumbnail_cache_path(source, size)
     except OSError:
         return None
     if target.is_file() and target.stat().st_size > 0:
@@ -285,7 +335,7 @@ def get_thumbnail_path(filename: str) -> Optional[Path]:
     with _thumbnail_lock:
         if target.is_file() and target.stat().st_size > 0:
             return target
-        if _generate_thumbnail(source, target):
+        if _generate_thumbnail(source, target, size):
             return target
     return None
 
@@ -475,6 +525,17 @@ def build_config_snapshot(device_id: str, role: str, manager: ConfigManager) -> 
     }
 
 
+def without_secrets(snapshot: Dict[str, Any]) -> Dict[str, Any]:
+    """A copy of a config snapshot that is safe to send to a browser."""
+    if "values" not in snapshot:
+        return snapshot
+    values = {
+        key: SECRET_MASK if key in SECRET_KEYS and value else value
+        for key, value in snapshot["values"].items()
+    }
+    return {**snapshot, "values": values}
+
+
 def refresh_local_snapshot() -> Dict[str, Any]:
     # Only rebuild if not exists or explicitly needed
     if LOCAL_LEADER_ID not in config_snapshots:
@@ -594,6 +655,24 @@ def _watch_transfer_fallback(device_id: str, filename: str, started_at: float) -
             return
 
 
+# Leaders report about every 10 s. Three missed reports: stop guessing.
+POSITION_TRUST_SECONDS = 35
+
+
+def film_position(info: Dict[str, Any]) -> Optional[float]:
+    """Seconds into the film right now, counted on from a leader's last report.
+    None when it is stopped, silent, or runs a version that does not say."""
+    position = info.get("position")
+    if not info.get("is_playing") or not isinstance(position, (int, float)):
+        return None
+    elapsed = time.time() - info.get("position_at", 0)
+    if elapsed > POSITION_TRUST_SECONDS:
+        return None
+    duration = info.get("duration")
+    position += elapsed
+    return position % duration if duration else position
+
+
 def build_ui_state() -> Dict[str, Any]:
     refresh_local_snapshot()
     collaborators = command_manager.get_collaborators()
@@ -629,7 +708,7 @@ def build_ui_state() -> Dict[str, Any]:
             "status": "leading" if cluster_state.is_master else "ready",
             "online": True,
             "latency_ms": round(avg_rtt * 1000, 1) if avg_rtt > 0 else None,
-            "config": local_config,
+            "config": without_secrets(local_config),
             "message": config_messages.get(LOCAL_LEADER_ID),
             "media": media_snapshots.get(LOCAL_LEADER_ID, []),
             "video_file": leader_video,
@@ -687,13 +766,17 @@ def build_ui_state() -> Dict[str, Any]:
                 "video_file": info.get("video_file", ""),
                 "video_driver": info.get("video_driver", snapshot.get("video_driver", "")),
                 "is_optimized": info.get("is_optimized", False),
+                # None: this device runs a version that does not say.
+                "is_playing": info.get("is_playing"),
+                "position": film_position(info),
+                "duration": info.get("duration"),
                 "hard_seeks": info.get("hard_seeks", 0),
                 "sync_deviation": info.get("sync_deviation", 0.0),
                 "playback_rate": info.get("playback_rate", 1.0),
                 "latency_ms": round(command_manager.get_device_average_rtt(device_id) * 1000, 1)
                 if command_manager.get_device_average_rtt(device_id) > 0
                 else None,
-                "config": config_snapshots.get(device_id),
+                "config": without_secrets(snapshot) if snapshot else None,
                 "message": config_messages.get(device_id),
                 "media": media_snapshots.get(device_id),
                 "pi_model": info.get("pi_model", ""),
@@ -816,6 +899,10 @@ class RemoteHandler(BaseHTTPRequestHandler):
                         filename = line.split("filename=")[1].strip('"')
                         break
         
+        if filename and not is_plain_filename(filename):
+            self._send_json({"status": "error", "message": "Invalid filename"}, status=400)
+            return
+
         if filename and file_data:
             target_dir = video_manager.get_primary_video_dir()
             target_path = os.path.join(target_dir, filename)
@@ -1023,16 +1110,15 @@ class RemoteHandler(BaseHTTPRequestHandler):
             return
 
         if path.startswith("/static/"):
-            file_path = TEMPLATE_DIR / path.lstrip("/")
-            # Check templates/static (new) and templates/templates/static (possible mistake)
-            # Actually, the templates are in src/remote/templates/
-            # Static is in src/remote/templates/static/
-            if file_path.exists() and file_path.is_file():
+            file_path = _find_static_path(path)
+            if file_path:
                 self.send_response(200)
                 if file_path.suffix == ".css":
                     self.send_header("Content-type", "text/css")
                 elif file_path.suffix == ".js":
                     self.send_header("Content-type", "application/javascript")
+                elif file_path.suffix == ".woff2":
+                    self.send_header("Content-type", "font/woff2")
                 self.end_headers()
                 with open(file_path, "rb") as f:
                     self.wfile.write(f.read())
@@ -1042,6 +1128,30 @@ class RemoteHandler(BaseHTTPRequestHandler):
 
         if path in ["/state", "/json", "/api/state"]:
             self._send_json(build_ui_state())
+            return
+
+        if path == "/api/schedule/download":
+            query = parse_qs(parsed_path.query)
+            device_id = query.get("device_id", [None])[0]
+            try:
+                draft_path = _schedule_draft_path(device_id)
+            except ValueError:
+                self.send_error(400, "Invalid device ID")
+                return
+            if not draft_path.is_file():
+                self.send_error(404, "Schedule draft not found")
+                return
+            try:
+                payload = draft_path.read_bytes()
+            except OSError:
+                self.send_error(404, "Schedule draft not found")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(payload)
             return
 
         if path == "/api/media/download":
@@ -1065,7 +1175,8 @@ class RemoteHandler(BaseHTTPRequestHandler):
         if path == "/api/thumbnail":
             query = parse_qs(parsed_path.query)
             filename = query.get("filename", [None])[0]
-            thumbnail = get_thumbnail_path(filename) if filename else None
+            size = query.get("size", ["card"])[0]
+            thumbnail = get_thumbnail_path(filename, size) if filename else None
             if not thumbnail:
                 self.send_error(404, "Thumbnail not available")
                 return
@@ -1089,8 +1200,8 @@ class RemoteHandler(BaseHTTPRequestHandler):
                 self.send_error(404, "No video selected")
                 return
                 
-            video_path = Path("media") / cluster_state.current_video
-            if not video_path.exists():
+            video_path = _find_media_path(cluster_state.current_video)
+            if not video_path:
                 self.send_error(404, "Media file not found")
                 return
             try:
@@ -1219,6 +1330,87 @@ class RemoteHandler(BaseHTTPRequestHandler):
             return
 
         payload = self._read_json_body()
+
+        if action == "api/schedule/request":
+            device_id = payload.get("device_id") or _find_real_leader()
+            if not device_id or device_id == LOCAL_LEADER_ID:
+                self._send_json({"status": "error", "message": "A remote leader is required for schedule editing"}, status=400)
+                return
+            event = threading.Event()
+            schedule_events[device_id] = event
+            schedule_snapshots.pop(device_id, None)
+            command_manager.send_command(
+                {"type": "schedule_request", "target_device_id": device_id},
+                target_pi=device_id,
+            )
+            if event.wait(1.5):
+                response = schedule_snapshots.get(device_id, {})
+                status = 200 if response.get("status") == "ok" else 422
+                self._send_json(response, status=status)
+            else:
+                self._send_json({"status": "error", "message": "The screen did not answer. It may still be starting."}, status=504)
+            schedule_events.pop(device_id, None)
+            return
+
+        if action == "api/schedule/save":
+            device_id = payload.get("device_id") or _find_real_leader()
+            if not device_id or device_id == LOCAL_LEADER_ID:
+                self._send_json({"status": "error", "message": "A remote leader is required for schedule editing"}, status=400)
+                return
+            try:
+                cues = validate_schedule_cues(payload.get("cues"))
+                draft_path = _schedule_draft_path(device_id)
+                source_url = _controller_source_url(device_id)
+                if not source_url:
+                    raise ScheduleError("The controller could not determine an address for the leader")
+                draft_path.parent.mkdir(parents=True, exist_ok=True)
+                temporary = draft_path.with_name(f".{draft_path.name}.{uuid.uuid4().hex}.tmp")
+                temporary.write_text(json.dumps(cues, indent=2) + "\n", encoding="utf-8")
+                temporary.replace(draft_path)
+            except (ScheduleError, ValueError, OSError) as exc:
+                self._send_json({"status": "error", "message": str(exc)}, status=400)
+                return
+            command_manager.send_command(
+                {
+                    "type": "schedule_update",
+                    "request_id": uuid.uuid4().hex,
+                    "source_url": source_url,
+                    "target_device_id": device_id,
+                },
+                target_pi=device_id,
+            )
+            schedule_snapshots[device_id] = {
+                "status": "pending",
+                "device_id": device_id,
+                "cues": cues,
+                "message": "Draft saved; leader is retrieving it",
+            }
+            self._send_json({"status": "requested", "message": "Draft sent to leader; it applies on next playback"}, status=202)
+            return
+
+        if action == "api/schedule/test":
+            device_id = payload.get("device_id") or _find_real_leader()
+            if not device_id or device_id == LOCAL_LEADER_ID:
+                self._send_json({"status": "error", "message": "A remote leader is required for OSC testing"}, status=400)
+                return
+            try:
+                cue = validate_schedule_cues([payload.get("cue")])[0]
+                if cue.get("protocol") != "osc":
+                    raise ScheduleError("Only OSC cues can be tested")
+            except ScheduleError as exc:
+                self._send_json({"status": "error", "message": str(exc)}, status=400)
+                return
+            command_manager.send_command(
+                {
+                    "type": "schedule_test",
+                    "request_id": uuid.uuid4().hex,
+                    "cue": cue,
+                    "target_device_id": device_id,
+                },
+                target_pi=device_id,
+            )
+            self._send_json({"status": "requested", "message": "OSC test cue sent to leader"}, status=202)
+            return
 
         if action == "api/media/sync":
             device_id = payload.get("device_id")
@@ -1364,7 +1556,7 @@ class RemoteHandler(BaseHTTPRequestHandler):
                 return
 
             if device_id == LOCAL_LEADER_ID:
-                self._send_json({"status": "ok", "config": refresh_local_snapshot()})
+                self._send_json({"status": "ok", "config": without_secrets(refresh_local_snapshot())})
                 return
 
             command_manager.send_command(
@@ -1376,7 +1568,10 @@ class RemoteHandler(BaseHTTPRequestHandler):
 
         if action == "api/config/save":
             device_id = payload.get("device_id")
-            updates = payload.get("updates", {})
+            updates = {
+                key: value for key, value in payload.get("updates", {}).items()
+                if not (key in SECRET_KEYS and value == SECRET_MASK)
+            }
             if not device_id:
                 self._send_json({"status": "error", "error": "device_id is required"}, status=400)
                 return
@@ -1506,6 +1701,10 @@ def _handle_leader_announce(msg: Dict[str, Any], addr: tuple) -> None:
         "video_file": msg.get("video_file", ""),
         "video_driver": msg.get("video_driver", ""),
         "is_optimized": msg.get("is_optimized", False),
+        "is_playing": msg.get("is_playing"),
+        "position": msg.get("position"),
+        "position_at": time.time(),
+        "duration": msg.get("duration"),
         "hard_seeks": 0,
         "pi_model": msg.get("pi_model", ""),
     }
@@ -1537,6 +1736,18 @@ def start_remote():
 
     command_manager.register_handler("log_response", lambda msg, addr: store_log_message(msg))
 
+    def store_schedule_message(payload):
+        device_id = payload.get("device_id")
+        if not device_id:
+            return
+        schedule_snapshots[device_id] = payload
+        event = schedule_events.get(device_id)
+        if event:
+            event.set()
+
+    command_manager.register_handler("schedule_state", lambda msg, addr: store_schedule_message(msg))
+    command_manager.register_handler("schedule_update_result", lambda msg, addr: store_schedule_message(msg))
+    command_manager.register_handler("schedule_test_result", lambda msg, addr: store_schedule_message(msg))
     command_manager.register_handler("download_progress", lambda msg, addr: _handle_download_progress(msg))
 
     sync_broadcaster.setup_socket()
