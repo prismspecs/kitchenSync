@@ -86,6 +86,10 @@ class VideoDriver(ABC):
         """Check if the player is currently playing."""
         return self.get_state() == PlayerState.PLAYING
 
+    def display_positions(self) -> Dict[str, float]:
+        """Seconds into the film of every further display, by output name."""
+        return {}
+
     def get_info(self) -> Dict[str, Any]:
         """Return a standardized dictionary of player info for the debug overlay."""
         return {

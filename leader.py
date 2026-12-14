@@ -282,7 +282,9 @@ class LeaderPi:
     def _film_report(self) -> dict:
         """Where the film is and how long it is, in seconds. None: not known."""
         position = duration = None
+        others = {}
         try:
+            others = self.video_player.display_positions()
             duration = self.video_player.get_duration() or None
             if self._is_playing():
                 position = self.video_player.get_position()
@@ -293,6 +295,7 @@ class LeaderPi:
         return {
             "position": None if position is None else round(position, 3),
             "duration": None if duration is None else round(duration, 3),
+            "display_positions": others,
         }
 
     def _is_own_message(self, msg: dict) -> bool:
@@ -806,6 +809,7 @@ class LeaderPi:
                 **self.config.get_editable_values("leader"),
                 "display_mode": self.config.display_mode,
                 "display_films": self.config.display_films,
+                "display_loop": self.config.display_loop,
             }
 
         before = settings()

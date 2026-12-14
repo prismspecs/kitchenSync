@@ -79,7 +79,10 @@ class TestFilmPosition(unittest.TestCase):
         node = make_leader(**kwargs)
         node.video_player.get_position = lambda: position
         node.video_player.get_duration = lambda: duration
-        return node._film_report()
+        node.video_player.display_positions = lambda: {}
+        report = node._film_report()
+        self.assertEqual(report.pop("display_positions"), {})
+        return report
 
     def test_a_playing_film_reports_where_it_is(self):
         self.assertEqual(self.film_report(), {"position": 12.346, "duration": 33.33})
@@ -95,8 +98,9 @@ class TestFilmPosition(unittest.TestCase):
 
     def test_a_player_error_never_silences_the_announcement(self):
         node = make_leader()
+        node.video_player.display_positions = lambda: {}
         node.video_player.get_duration = MagicMock(side_effect=RuntimeError)
-        self.assertEqual(node._film_report(), {"position": None, "duration": None})
+        self.assertEqual(node._film_report(), {"position": None, "duration": None, "display_positions": {}})
 
 
 class TestDisplays(unittest.TestCase):
@@ -132,7 +136,13 @@ class TestDisplays(unittest.TestCase):
 
     def test_both_roles_keep_the_settings(self):
         for role in ("leader", "collaborator"):
-            self.assertLessEqual({"display_mode", "display_films"}, CONFIG_ROLE_KEYS[role])
+            self.assertLessEqual({"display_mode", "display_films", "display_loop"}, CONFIG_ROLE_KEYS[role])
+
+    def test_films_of_different_length_start_over_together_unless_told_otherwise(self):
+        saved, restarted = self.save({"display_loop": "together"})
+        self.assertEqual((saved.display_loop, restarted), ("together", False))
+        saved, restarted = self.save({"display_loop": "alone"})
+        self.assertEqual((saved.display_loop, restarted), ("alone", True))
 
 
 class TestRepeatedRequests(unittest.TestCase):
@@ -177,7 +187,7 @@ class TestSavedSettings(unittest.TestCase):
         node = make_leader()
         node.command_manager = SimpleNamespace(send_command=MagicMock())
         node.config = SimpleNamespace(
-            device_id="long-wall", display_mode="mirror", display_films={},
+            device_id="long-wall", display_mode="mirror", display_films={}, display_loop="together",
             get_editable_values=MagicMock(side_effect=[before, after]),
             clean_and_save_config=MagicMock(),
         )

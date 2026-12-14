@@ -40,7 +40,7 @@ def get_video_driver(driver_name: str, debug_mode: bool = False, enable_audio: b
             if getattr(config, "display_mode", None) == SEPARATE and owns_the_display():
                 from video.drivers.displays_driver import DisplaysDriver
                 films = VideoFileManager(config.video_file, config.usb_mount_point)
-                return DisplaysDriver(config.display_films, films.find_video_file, **options)
+                return DisplaysDriver(config.display_films, films.find_video_file, config.display_loop, **options)
             return GstDriver(**options)
             
         elif driver_name == "mock":

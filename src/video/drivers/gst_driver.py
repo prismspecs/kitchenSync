@@ -102,6 +102,10 @@ class GstDriver(VideoDriver):
         # one, the window manager makes the player's own window fullscreen.
         self.window = None
         self._crop = None
+        # Also for DisplaysDriver: where the film starts over (nanoseconds, None:
+        # at its end), and whether it does so by itself.
+        self.cut_at = None
+        self.repeats = True
         # Netclock client state: set via use_network_clock(), consumed in play()
         self._net_clock = None
         self._net_base_time = None
@@ -524,6 +528,13 @@ class GstDriver(VideoDriver):
         log_info(f"Gst: Loaded {video_path} with pipeline '{self.pipeline_kind}'")
         return True
 
+    def _loop_length(self) -> int:
+        """After how many nanoseconds the film starts over. 0: not known."""
+        found, duration = self.pipeline.query_duration(Gst.Format.TIME)
+        if not found or duration <= 0:
+            return 0
+        return min(duration, self.cut_at or duration)
+
     def _enable_gapless_looping(self):
         """Configure the pipeline for gapless looping using SEGMENT seeks.
         
@@ -535,11 +546,7 @@ class GstDriver(VideoDriver):
             log_warning("Gst: Pipeline not ready for SEGMENT seek setup")
             return False
 
-        duration_ns = -1
-        success, dur = self.pipeline.query_duration(Gst.Format.TIME)
-        if success and dur > 0:
-            duration_ns = dur
-
+        duration_ns = self._loop_length() or -1
         result = self.pipeline.seek(
             self.current_rate,
             Gst.Format.TIME,
@@ -558,7 +565,9 @@ class GstDriver(VideoDriver):
 
     def _on_bus_message(self, bus, message):
         t = message.type
-        if t == Gst.MessageType.SEGMENT_DONE:
+        if t in (Gst.MessageType.SEGMENT_DONE, Gst.MessageType.EOS) and not self.repeats:
+            log_info("Gst: The film has ended and waits")
+        elif t == Gst.MessageType.SEGMENT_DONE:
             # Gapless loop: non-flushing seek back to start
             self.pipeline.seek(
                 self.current_rate,
@@ -729,8 +738,8 @@ class GstDriver(VideoDriver):
                 log_warning("Gst: NetClock align - preroll failed", component="video")
                 return None
 
-            ok, dur = self.pipeline.query_duration(Gst.Format.TIME)
-            if not ok or dur <= 0:
+            dur = self._loop_length()
+            if not dur:
                 log_warning("Gst: NetClock align - duration unavailable", component="video")
                 return None
 
@@ -819,8 +828,8 @@ class GstDriver(VideoDriver):
         if self.window and self._gapless_looping:
             # Keep looping without a gap, or the displays drift apart a little
             # more at the end of each film.
-            found, duration = self.pipeline.query_duration(Gst.Format.TIME)
-            if found and duration > 0:
+            duration = self._loop_length()
+            if duration:
                 flags |= Gst.SeekFlags.SEGMENT
                 stop_type, stop = Gst.SeekType.SET, duration
         
@@ -1013,20 +1022,27 @@ class GstDriver(VideoDriver):
         if self._net_clock is None or not self._is_ready(timeout_ms=500):
             return False
 
-        ok, dur = self.pipeline.query_duration(Gst.Format.TIME)
-        if not ok or dur <= 0:
+        dur = self._loop_length()
+        if not dur:
             return False
 
         t0 = self._net_clock.get_time() + int(margin * Gst.SECOND)
-        target = int((leader_position + margin) * Gst.SECOND) % dur
+        return self._join(int((leader_position + margin) * Gst.SECOND) % dur, t0)
 
+    def rewind(self, start: int) -> bool:
+        """Go back to the first frame and wait there until `start`, a moment in
+        nanoseconds on the clock given to follow_clock()."""
+        return self._net_clock is not None and self._is_ready(timeout_ms=500) and self._join(0, start)
+
+    def _join(self, target: int, t0: int) -> bool:
+        """Show the moment `target` of the film at the moment t0 on the clock."""
         self.is_seeking = True
         seeked = self.pipeline.seek(
             self.current_rate,
             Gst.Format.TIME,
             Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE | Gst.SeekFlags.SEGMENT,
             Gst.SeekType.SET, target,
-            Gst.SeekType.SET, dur,
+            Gst.SeekType.SET, self._loop_length(),
         )
         if not seeked:
             self.is_seeking = False

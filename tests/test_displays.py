@@ -160,7 +160,7 @@ class TestFilms(unittest.TestCase):
     OUTPUTS = [output("A", at=(0, 0)), output("B", at=(1920, 0))]
 
     def films(self, mode, films, outputs=OUTPUTS):
-        report = displays.describe(outputs, mode, films, "x.mp4")
+        report = displays.describe(outputs, mode, films, "together", "x.mp4")
         return [(d["output"], d["film"], d["main"]) for d in report["list"]]
 
     def test_mirrored_displays_show_the_film_of_the_device(self):

@@ -73,6 +73,7 @@ class TestLeaderConfigTargeting(unittest.TestCase):
                 get_editable_values=lambda role: {},
                 display_mode="mirror",
                 display_films={},
+                display_loop="together",
             ),
             command_manager=SimpleNamespace(send_command=MagicMock()),
             video_path="media/current_video.mp4",
@@ -394,6 +395,7 @@ class TestGstDriverLooping(unittest.TestCase):
             driver = gst_driver.GstDriver.__new__(gst_driver.GstDriver)
             driver._cached_position = 12.34
             driver._last_poll_time = 50.0
+            driver.repeats = True
             driver.seek = MagicMock()
 
             message = SimpleNamespace(type="eos")

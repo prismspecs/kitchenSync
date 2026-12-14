@@ -7,6 +7,11 @@ Two modes (`display_mode`):
   mirror    every display shows the same picture
   separate  every display has its own place on the desktop and its own film
 
+With a film each, `display_loop` says what happens when they differ in length:
+  together  all start over when the main film ends; a shorter one goes black until
+            then, a longer one is cut
+  alone     each repeats on its own
+
 screen_keeper.py arranges the displays, the player puts its windows on them. They
 share no state: the player follows whatever arrangement it finds.
 
@@ -25,6 +30,7 @@ from typing import Dict, List, Optional, Tuple
 from video.file_manager import is_film_name
 
 MIRROR, SEPARATE = "mirror", "separate"
+TOGETHER, ALONE = "together", "alone"
 
 Size = Tuple[int, int]
 
@@ -58,6 +64,10 @@ def owns_the_display() -> bool:
 
 def display_mode(value: object) -> str:
     return SEPARATE if str(value or "").strip().lower() == SEPARATE else MIRROR
+
+
+def display_loop(value: object) -> str:
+    return ALONE if str(value or "").strip().lower() == ALONE else TOGETHER
 
 
 def monitor_name(edid: bytes) -> str:
@@ -230,18 +240,19 @@ def parse_films(text: object) -> Dict[str, str]:
 
 
 def main_output(outputs: List[Output], films: Dict[str, str]) -> Optional[Output]:
-    """The display that shows the film of the device, which gives the time, the
-    sound and the timeline. None while that display is not there: the others
+    """The display that shows the main film, the film of the device. It gives the
+    time, the sound and the timeline. None while that display is not there: the others
     keep their own films, and the film of the device plays unseen."""
     return next((output for output in outputs if output.lit and output.name not in films), None)
 
 
-def describe(outputs: List[Output], mode: str, films: Dict[str, str], device_film: str) -> Dict[str, object]:
+def describe(outputs: List[Output], mode: str, films: Dict[str, str], loop: str, device_film: str) -> Dict[str, object]:
     """What the web UI needs to know about the displays that are plugged in."""
     main = main_output(outputs, films)
     separate = display_mode(mode) == SEPARATE
     return {
         "mode": display_mode(mode),
+        "loop": display_loop(loop),
         "films": films,  # also of displays that are not plugged in now
         "list": [
             {
@@ -277,4 +288,4 @@ class DisplayReport:
             except (OSError, subprocess.SubprocessError):
                 self._outputs = []
             self._read_at = time.monotonic()
-        return describe(self._outputs, config.display_mode, config.display_films, device_film)
+        return describe(self._outputs, config.display_mode, config.display_films, config.display_loop, device_film)
