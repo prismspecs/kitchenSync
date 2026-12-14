@@ -66,6 +66,7 @@ deviation = collaborator_position − leader_position (negative = behind).
 | 20 | Web UI Dev: 0.000 constantly while screens visibly differ | Pre-5570b2d netclock reported nothing; post: collaborator not receiving ticks so no measurement to send | Rows 1–2 | Fix tick flow; then trust CSV, not the badge |
 | 21 | CSV `leader_time` steps BACKWARD ~40ms occasionally, deviation blips then recovers | Leader position-cache extrapolation jitter (poll thread corrects the extrapolation) | — | Benign at this magnitude. Investigate only if steps exceed ~100ms or deviation doesn't recover |
 | 22 | Everything stutters on Pi 5 with an H.264 file | Pi 5 has NO H.264 hardware decode (BCM2712) | Row 10 | Use HEVC on Pi 5. This is hardware, not configuration |
+| 23 | TV dark while the leader says it is playing; `DISPLAY=:0 xrandr` shows `connected` with no resolution | The TV was connected or switched on after X started, so its output has no mode (2026-12-14 mini PC incident) | `pgrep -af screen_keeper`; `[screen]` lines in the log | `src/ui/screen_keeper.py` turns it on within seconds. By hand: `DISPLAY=:0 xrandr --output <name> --auto` |
 
 ## Traps that cost real time (one-liners)
 

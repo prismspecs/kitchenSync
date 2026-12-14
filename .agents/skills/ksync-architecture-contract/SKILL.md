@@ -65,20 +65,23 @@ Port 5006 (CommandManager/CommandListener, JSON datagrams):
 | type | direction | purpose |
 |---|---|---|
 | start | leader → all | video_file, schedule, start_time; + gst_base_time, netclock_port in netclock mode; re-broadcast every 30s with FRESH base_time. (Sync tuning is per-device config, never leader-pushed — a dead sync_params payload was removed 2026-07-07) |
-| stop | leader → all | stop playback |
+| stop | leader → all | stop playback. Like `start` it carries `leader_id`, and a leader ignores its own echo of either |
 | register / heartbeat | collab → leader+UI | presence, status, video_file, driver, hard_seeks, sync_deviation, playback_rate (2s cadence) |
 | ping / pong | leader↔collab | RTT probe (2s) → `latency_update` {latency: rtt/2} pushed to that collaborator |
-| discover / leader_announce | UI ↔ leader | UI finds real leader; announce carries video_file, video_driver, is_optimized |
-| config_request / config_state | UI ↔ device | editable fields+values snapshot |
-| config_update / config_update_result | UI → device | whitelisted save; device restarts after applying (leader: on role or video_file change) |
+| discover / leader_announce | UI ↔ leader | UI finds real leader; announce carries video_file, video_driver, is_optimized, is_playing (a video is really playing, not merely asked to), position and duration in seconds (None: not known). The UI counts on from `position`; it is for drawing a playhead, never for sync |
+| config_request / config_state | UI ↔ device | editable fields+values snapshot; leaders add `cue_outputs` (OSC/MIDI cue counts, plugged-in MIDI box). The controller masks WiFi passwords before they reach a browser |
+| config_update / config_update_result | UI → device | whitelisted save; device restarts kSync after applying (leader: only when a value really changed) |
 | config_reset | UI → device | defaults + restart |
 | file_list_request / file_list_response | UI ↔ device | media inventory (leader registered since dafdb91) |
 | file_delete_request | UI → device | delete + fresh list |
 | file_upload_notify | UI → device | {filename, source_url} → device pulls over HTTP (two-hop) |
+| schedule_request / schedule_state | UI ↔ leader | UI reads the active validated cue list and leader OSC capability |
+| schedule_update / schedule_update_result | UI → leader | controller stores a ≤250-cue / 24 KiB draft; leader pulls it over HTTP, validates, atomically saves, and applies it on next Play. Carries `request_id` |
+| schedule_test / schedule_test_result | UI → leader | audition one validated OSC cue without changing playback or the saved schedule. Carries `request_id`: `send_command` sends directly AND by broadcast, so every command arrives twice, and a leader must act once |
 | log_request / log_response | UI ↔ device | last 100 log lines (payload capped — UDP truncation incident 1a57a01) |
 | device_update | UI → device | git pull + reboot |
 | reset_seeks | UI → collab | zero hard-seek counter |
-| remote_start / remote_stop / remote_seek / remote_set | UI → leader | delegated transport control |
+| remote_start / remote_stop / remote_seek / remote_set | UI → leader | delegated transport control. `remote_start` starts over if the leader is running but no video is playing |
 
 ## Key data flows
 
@@ -100,6 +103,11 @@ suppression. In netclock mode the same path runs as measurement + coarse watchdo
 `clean_and_save_config` (whitelist rewrite, single section) → device restarts →
 UI re-pulls config at +4s/+9s.
 
+**Screen**: `kitchensync.py` starts `src/ui/screen_keeper.py` before the network
+bootstrap, as a separate process that outlives the exec into leader/collaborator. It
+turns on displays that were connected after X started and paints the idle screen on
+the X root window. The video window covers it; nothing has to show or hide it.
+
 ## Invariants (violation = incident)
 
 1. `main` always boots on a Pi — the fleet updates by `git pull` from main.
@@ -111,7 +119,9 @@ UI re-pulls config at +4s/+9s.
 7. Netclock join requires a leader-provided SETTLED base_time (re-read per broadcast).
 8. Never commit a device `ksync.ini` (gitignored; collision bricks `git pull`).
 9. USB-stick provisioning (ksync.ini at USB root) keeps working.
-10. Sync quality claims come from `logs/sync_deviation.csv` or glass footage — never eyes.
+10. File names from the network pass `is_plain_filename`, and the web server serves only
+   `templates/static` and the media inventory. It has no login.
+11. Sync quality claims come from `logs/sync_deviation.csv` or glass footage — never eyes.
 
 ## Known weak points (honest, as of 2026-07-06)
 

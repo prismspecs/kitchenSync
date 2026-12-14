@@ -64,8 +64,8 @@ dormant = feature currently off in production.
 | overlay | bool (false) | debug overlay | all | yes | fragile historically (archaeology E2) |
 | enable_audio | bool (true; ini ships false) | gst driver flags | all | yes | prod. false → fakesink audio + flag stripped |
 | audio_output | choice ("hdmi") | setup/audio routing | L,C | yes | prod |
-| enable_midi | bool (property default TRUE; ini ships false) | leader+collaborator init | L,C | yes (L) | dormant. ⚠ default-true property vs shipped-false ini — set explicitly |
-| enable_osc | bool (false) | collaborator init only | C | no | dormant. OscHandler is instantiated but never fed |
+| enable_midi | bool (false) | collaborator init only | C | no | Hand-set only. Removed from the leader 2026-12-14: it opens MIDI when its schedule has MIDI cues and a serial box is plugged in |
+| enable_osc | bool (false) | collaborator init only | C | no | Dead on collaborators (handler never fed). Removed from the leader 2026-12-14: OSC cues in its schedule are always sent |
 | midi_port | int (0) | collaborator MidiManager | C | yes (Advanced) | dormant |
 | enable_caching | bool (false) | collaborator file resolution | C | yes (Advanced) | backlog feature |
 | enable_system_logging | bool (false) | logger verbosity | all | yes (Advanced-ish) | prod |
@@ -81,8 +81,9 @@ dormant = feature currently off in production.
    save silently deletes it** (dafdb91 incident).
 3. UI-editable? Add an entry to `EDITABLE_CONFIG_FIELDS[role]` (type/label/min/max/
    step/tooltip).
-4. Advanced-section placement? Add the key to `ADVANCED_KEYS` in
-   `src/remote/templates/static/js/remote.js`.
+4. Place it: `SETTINGS_TABS` and `SETTING_WORDS` in
+   `src/remote/templates/static/js/app.js` (unlisted keys land under Advanced,
+   "Other"), and `ADVANCED_KEYS` in `remote.js` for the Classic UI.
 5. Any remote.js change: bump the version log line AND the cache-buster in
    `src/remote/templates/index.html` (`remote.js?v=N`).
 6. Update the repo mirrors (`ksync.ini`, `ksync_collaborator.ini`) if the key ships

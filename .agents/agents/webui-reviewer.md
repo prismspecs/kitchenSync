@@ -24,6 +24,8 @@ management interface runs on port 8080.
 
 ## Load before touching the Web UI
 
+- `.agents/skills/ksync-interface-design` — the owner's design decisions, what is
+  Simple vs Advanced, the words to use. Update it when a decision changes
 - `.agents/skills/ksync-architecture-contract` — cluster state model, why the
   frontend uses surgical DOM reconciliation instead of full re-render
 - `.agents/skills/ksync-config-reference` — config editing must respect the

@@ -15,10 +15,11 @@ steps; `docs/INSTALLATION.md` → Mini PC).
 
 - **`docs/PROJECT_OVERVIEW.md`** — architecture, sync modes, ports, config
   model, diagnostics runbook. Read this first for orientation.
-- **`.agents/skills/`** — the project's skill library (16 skills). Each
+- **`.agents/skills/`** — the project's skill library (17 skills). Each
   `SKILL.md` says in its own description when to load it. Start with
   `ksync-architecture-contract`, `ksync-debugging-playbook`, and
-  `ksync-change-control` before doing anything nontrivial.
+  `ksync-change-control` before doing anything nontrivial. Anything a user sees in
+  the web UI: `ksync-interface-design` first, and record decisions there.
 - **`CHANGELOG.md`** — what changed and why, newest first.
 - **`TODO.md`** — open work; the active technical campaign is
   `.agents/skills/ksync-sub10ms-campaign`.

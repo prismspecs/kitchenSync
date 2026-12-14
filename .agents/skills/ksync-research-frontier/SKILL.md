@@ -88,9 +88,11 @@ evidence discipline → `ksync-research-methodology`.
 - **Current state (verified)**: machinery exists and is dormant — `src/core/schedule.py`
   (cue parsing, ~25KB, supports JSON and MIDI files via optional mido),
   `src/protocols/midi_handler.py` (MidiManager/MidiScheduler; leader runs a 20ms cue
-  loop when enable_midi=true), `docs/MIDI_CONTROL.md` (473 lines), examples/*.json.
-  OSC is scaffold-only (handler instantiated, never fed). Production configs ship
-  enable_midi=false.
+  loop while the schedule has cues), `docs/MIDI_CONTROL.md` (473 lines), examples/*.json.
+  Since 2026-12-14 the leader sends OSC cues, and MIDI cues when a serial box is
+  plugged in, with no enable flags. Neither has been timed against picture. In
+  software, on one machine, OSC cues left within 20 ms of the position the leader
+  reported (one loop of the 20 ms cue thread). That says nothing about the light.
 - **Why interesting**: events inherit video-sync quality — a cluster firing relays/
   MIDI within ~10ms of picture across 20 nodes is a real capability gap in open
   tooling.
@@ -104,6 +106,6 @@ evidence discipline → `ksync-research-methodology`.
 ## Provenance and maintenance
 
 Written 2026-07-06 from owner answers + repo verification. Re-verify:
-- Dormant MIDI/OSC state: `grep -n "enable_midi\|enable_osc" ksync.ini ksync_collaborator.ini collaborator.py leader.py | head`
+- Leader cue outputs: `grep -n "_prepare_midi\|osc_scheduler" leader.py`
 - Calibration assets exist: `ls tools/generate_sync_video.py`
 - Bystander overlay still open: `grep -n "Bystander Status Overlay" TODO.md`

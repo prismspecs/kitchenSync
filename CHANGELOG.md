@@ -2,6 +2,65 @@
 
 ## [Unreleased]
 
+### The Timeline Editor and a Live Playhead (2026-12-14)
+
+- **New editor**, from design draft C: one line across the page with the cues on it, the picture at that moment, and an always visible row for each thing the cues control, with a bar from "on" to "off". It replaces the 2026-12-13 editor and keeps its interactions. New: MIDI cues can be edited too, undo, adding a cue while the show runs, and "Saved" appears only once the leader has confirmed the timeline. Controls: `docs/MIDI_CONTROL.md`.
+- **Live playhead**: `leader_announce` carries `position` and `duration`. `/api/state` counts the position on (`film_position`) and the browser moves the line between polls, in the editor and on the main page. Older leaders report nothing and the line stays empty.
+- Cues may carry a `lane`, the row they appear in. Leaders ignore it.
+- **Fixed: "Send test" fired a cue twice.** Commands go out directly and by broadcast, so each arrives twice. `schedule_test` and `schedule_update` now carry a `request_id` and the leader acts once. The second copy of a save used to fail with a missing temporary file.
+- The code is in `timeline.js` and `timeline.css`; the old editor is gone from `app.js` and `app.css`.
+- Verified with a real leader and controller in a sandbox: the reported position stayed steady within 2 ms over 24 s, and OSC cues arrived within 20 ms of the time the page showed. That is software timing, not a measurement against picture.
+
+### A TV Switched On Late Now Lights Up, and an Idle Screen (2026-12-14)
+
+- **Symptom**: Play in the web UI did nothing. The mini PC had booted with its TV off, the TV was switched on later and stayed dark, and the leader answered every Play with "System is already running".
+- **Root cause**: X sets a mode only for displays it finds at startup. With none, it made a 1024x768 desktop with no output (`HDMI-A-0 connected`, no mode), and nothing turned the output on when the TV appeared. The video was looping all along, to nobody.
+- **Fix**: new `src/ui/screen_keeper.py`, started by `kitchensync.py` for every role. It watches the kernel's connector status and runs `xrandr --auto` on an output that is connected but dark. Verified on the mini PC: with the output off, the TV was back within about a second, with playback untouched.
+- **Idle screen**: the same helper paints a kSync logo with "Awaiting command" on the desktop behind the video window. It shows during boot, with no film, after Stop and after a failure. It replaces `_set_desktop_background`, which needed `feh` or `pcmanfm` (neither was ever installed) and ran only on leaders. `desktop-background.png` on the USB stick still overrides it.
+- **Play means "show it"**: if the leader is running but no video is playing, `remote_start` now starts over. A leader with no film looks again on Play. Start, stop and Play can no longer overlap.
+- **A leader ignores its own broadcasts.** Hearing its own `start` caused a warning every 30 seconds. `stop` now carries `leader_id`.
+- `leader_announce` carries `is_playing`, so the web UI says Playing or Stopped, shows one button instead of two, and reports when Play had no effect.
+- **Fixed: no sync after Stop, then Play.** `SyncBroadcaster.stop_broadcasting` closed its socket but kept it, so the next start sent every tick into a closed socket. Collaborators ran unsynced until the leader was restarted. Test: `test_sync_resumes_after_stop_and_start`.
+
+### Web Server: Files Outside the UI Were Readable (2026-12-14)
+
+- **Anyone on the network could read any file the controller could**, including configs with WiFi passwords: `GET /static/../../controller.py` worked. Static files now resolve inside `templates/static` or return 404.
+- The same flaw existed in other places, all fixed: an upload's file name could write outside the media folder, deleting a film could delete any file (controller, leaders and collaborators), a collaborator's film download could write anywhere, and `/video_file` could stream any file.
+- **WiFi passwords no longer reach the browser.** `/api/state` listed them in plain text. They are masked, and saving an untouched field keeps the password. They are also kept out of the logs, which the web UI shows.
+- Still open: the web UI has no login, and devices exchange settings over the local network unencrypted.
+
+### Settings Page Reorganised, Cue Outputs Automatic (2026-12-14)
+
+- **MIDI and OSC have no switches any more.** The leader sends the OSC cues in its schedule, and MIDI cues when a serial MIDI box is plugged in at Play. `enable_midi` and `enable_osc` are gone from leader configs (removed on the next save) and ignored there. Behaviour change: a leader whose schedule contains cues now sends them even if the old switches were off.
+- **Settings are grouped and ordered** from everyday (screen, sound, cue outputs, venue WiFi) to specialist, which moved to an Advanced tab: files, picture size, kSync network, finding faults, sync, sync tuning. Each has a plain name and a line of help. One Save covers both tabs and sends only what changed.
+- **Leaders restart kSync by themselves after a changed setting**, as collaborators always have. Most leader settings were saved without taking effect until someone restarted it.
+- Uploading moved from above the settings into the Films tab.
+- Cache-busters are `app.css?v=15` / `app.js?v=20` / `timeline.css?v=2` / `timeline.js?v=2` / `look.js?v=2`. Tests: `tests/test_leader_transport.py`, `tests/test_screen_keeper.py`, and additions to the controller and networking tests.
+
+### Web UI: Stock AI Styling Removed (2026-12-14)
+
+- **Messages moved into the top bar** as a plain tile. They were a floating box with a coloured left stripe that could cover a form field. Play and Stop no longer announce themselves, because the button and tiles already change; failures stay up longer.
+- Also gone: the striped warning boxes, capital-letter labels, category lines above headings, pill badges, boxed numbers, tinted result boxes, and facts joined by middle dots.
+- The banned list and its sources are in `ksync-interface-design` under "Never". `tests/test_interface_style.py` fails if the stripe, capital labels, gradient text or category lines return in any template or the client sheet.
+- The Classic UI lost its capital-letter badges, the client sheet its striped quote style.
+
+### Web UI: New Main Page (2026-12-14)
+
+- **The main page has a new look**: screens float as tiles over a still of the current film, with one playback bar along the bottom. Clicking a screen opens its films beside the grid, now with thumbnails. Design decisions, vocabulary and open questions live in the new `ksync-interface-design` skill; the three drafts it came from are in `docs/interface/`.
+- **Simple and Advanced**: a switch in the top bar, remembered per browser. Simple describes each screen in words ("In sync", "Check its power"). Advanced adds role, address, drift, latency, sync method, hardware and file, plus network scan, the Classic UI link, and the Logs tab and tuning fields in settings.
+- **Play all and Stop all are on the main page**, using the existing `/api/play` and `/api/stop`.
+- `GET /api/thumbnail` accepts `size=wall` (up to 1600 px wide, unpadded) for the wallpaper. The default size, its cache files and existing callers are unchanged. Unknown sizes return 404.
+- Light and dark themes follow the system until one is picked. Fonts (Saira, Spline Sans Mono, both OFL) are served locally so the page looks right offline.
+- Drift now shows in milliseconds instead of seconds.
+- Fixed: the timeline toolbar pushed its add-cue button outside the panel at common window widths.
+- Test: `test_thumbnail_sizes_are_cached_apart_and_limited_to_known_names`.
+
+### Timeline OSC Scheduling (2026-12-13)
+
+- The controller now has a **Schedule** timeline for leader-owned OSC cues. It reads the active JSON schedule from the discovered leader, preserves existing legacy MIDI cues, and edits only `protocol: "osc"` cues (`time`, host, port, address, JSON arguments, and label). Saving writes a controller draft and has the leader pull it over HTTP, rather than fragmenting a schedule across UDP; the leader validates and atomically installs it for the next playback.
+- OSC effects are **leader-only**: collaborators do not emit duplicated external messages. The leader offers a one-cue Send test path, but output remains disabled until `enable_osc` is enabled and the leader is restarted. USB-provisioned schedules remain deliberately read-only from the UI.
+- Timeline manipulation now follows direct-manipulation conventions: an in-place, pointer-anchored time scale and zoom (up to 320px/s; mouse wheel to zoom), ruler-based snap grid (Alt for exact placement), pointer-captured drags with a threshold and live time readout, direct playhead scrubbing, Escape-to-cancel, and keyboard nudging. A time-ordered OSC cue navigator selects any cue directly, including near-simultaneous cues, and shows millisecond timecode. The leader’s selected video is now the timeline source: its local controller copy supplies the preview and fixes the ruler duration. A single shared time↔pixel mapping governs ruler, cue and playhead positions. The playhead is continuous and does not inherit cue-grid snapping; preview seeks are coalesced while scrubbing. Cues outside the selected video are explicitly preserved-but-flagged instead of silently stretching the video timeline. Cue labels are compact hover/focus tooltips rather than overlapping timeline pills. The 1.5-second controller state poll no longer replaces the editor DOM or interrupts an active drag. Cache-busters are `app.css?v=10` / `app.js?v=15`.
+
 ### Web UI: Prominent Uploads + Device Thumbnails (2026-12-13)
 
 - The new UI now has a **prominent upload panel on every device detail page**. Choosing or dropping a video uploads it to the controller, then shows live stage-by-stage progress: browser upload → ffmpeg conversion (for remote devices) → network transfer to the device. Completion offers **Load on device** (or **Use in cluster** for the controller). Local controller uploads skip conversion. The panel uses the existing `/api/media/upload` and `/api/media/convert-and-upload` endpoints.

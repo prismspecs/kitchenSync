@@ -60,6 +60,9 @@ gst-inspect-1.0 | grep -E "v4l2(sl)?h?(264|265|evc)"
 - `kitchensync.py` — boot entry point (systemd `kitchensync.service`). Loads
   `ksync.ini` (USB root takes priority over local), then `execv`s into the
   role: `leader.py --auto` or `collaborator.py`.
+- `src/ui/screen_keeper.py` — started by `kitchensync.py`, runs beside playback. Turns
+  on a TV that was connected or switched on after X started, and paints the kSync idle
+  screen behind the video window. Does nothing on a desktop computer.
 - `leader.py` — loads and plays the video, broadcasts sync ticks, sends the
   `start` command, answers web-UI/config/discovery messages.
 - `collaborator.py` — listens for commands + sync ticks, plays the video,
@@ -199,7 +202,8 @@ Sources of truth on each device:
 - `logs/sync_deviation.csv` (collaborator, `enable_deviation_log = true`) —
   `timestamp, leader_time, video_pos, deviation, rate, hard_seeks` for every
   processed tick, both sync modes. Plot this before touching parameters.
-- Web UI device cards — `Dev` (deviation), `Rate`, `Hard Seeks`, driver name.
+- Web UI with **Advanced** on — drift, latency and player on each screen tile; rate and
+  hard seeks on its settings page. The Classic UI still shows `Dev`, `Rate`, `Hard Seeks`.
 - `logs/startup_crash.log` — import-time/boot crashes.
 
 Failure signatures:

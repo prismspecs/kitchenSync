@@ -75,7 +75,7 @@ The system is designed for "plug-and-play" operation using USB drives.
 kitchensync.ini
 test_video.mp4
 schedule.json # optional, needed for sending MIDI, DMX, (etc.) data
-desktop-background.png   # optional
+desktop-background.png   # optional, replaces the kSync idle screen
 ```
 
 **Collaborator USB:**

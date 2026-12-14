@@ -1,9 +1,11 @@
 # kSync MIDI Relay Control
 
-> **Status: DORMANT as of 2026-07.** Production configs ship `enable_midi = false`
-> and the feature has not been exercised against the current sync stack. Reviving
-> timeline protocol events is a planned campaign — see
-> `.agents/skills/ksync-research-frontier` (item F5) before relying on anything here.
+> **Status: experimental.** There is nothing to switch on. The leader sends the OSC
+> cues in its schedule, and the MIDI cues too when a serial MIDI box is plugged in
+> when playback starts. MIDI has not been exercised against the current sync stack.
+> It has not yet been hardware-timed against picture; do not make a precision claim
+> until the F5 filmed relay/OSC validation in `.agents/skills/ksync-research-frontier`
+> is complete.
 
 This document explains how to use kSync's MIDI functionality for relay control.
 
@@ -18,6 +20,63 @@ kSync can send precisely-timed MIDI messages synchronized to video playback. Thi
 3. **MIDI messages** are sent at specified times in the schedule
 4. **External hardware** (MIDI-to-relay interface) receives messages and controls relays
 5. **Collaborator Pis** receive sync data but don't send MIDI (unless configured)
+
+## OSC Timeline Cues (Experimental)
+
+Choose **Edit timeline** in the web UI and add a cue. Each cue is stored in the
+leader's JSON schedule, alongside any MIDI cues:
+
+```json
+{
+  "id": "optional-editor-id",
+  "time": 12.5,
+  "protocol": "osc",
+  "host": "192.168.178.50",
+  "port": 9000,
+  "address": "/lights/scene",
+  "args": ["gallery-a", 2],
+  "label": "Gallery A: scene 2",
+  "lane": "Lights"
+}
+```
+
+`label` and `lane` are only for people: the name of the cue, and the row it appears
+in. Without a `lane` the editor takes the first part of the address (`/lights/scene`
+is Lights) or the relay output (note 62 is Output 3). Any other key is kept as it is.
+
+The leader is the only node that sends OSC, preventing every collaborator from
+repeating a real-world side effect. Saving changes the leader's local JSON schedule atomically and takes effect
+on the next Play; a USB-provisioned active schedule is read-only in the controller.
+The editor permits at most 250 cues / 24 KiB per schedule draft.
+
+### Timeline editing controls
+
+One line shows the whole film of the leader. Cues are stops on it, and every thing
+they control has its own row underneath. A row shows a bar from the moment something
+is turned on until it is turned off. Blue is the running show; the black bar is where
+you are working.
+
+- **Follow the show:** while the film plays, the line and the picture move with it.
+  Touching the line or a cue stops that; **Back to the show** resumes it. This needs a
+  leader that reports its position (2026-12-14 or later).
+- **Look at a moment:** click or drag on the line. **Preview here** plays the film on
+  your computer only. If your copy has a different length from the film on the
+  screens, it stays still, because it would show the wrong moments.
+- **Add a cue:** **Add a cue** puts it where the line stands, also while the show
+  runs. Double-click a row to add one there.
+- **Change a cue:** click it. Besides OSC messages, a cue can be a MIDI note on, note
+  off or control change.
+- **Move a cue:** drag it, on the line or in its row. It snaps to a step that gets
+  finer as you zoom; hold **Alt** for an exact time. Arrow keys nudge a focused cue,
+  **Shift** makes it ten steps, **Escape** cancels a drag, **Delete** removes it.
+- **Undo:** the button, or **Ctrl+Z**.
+- **Zoom:** scroll over the line, or use the slider. **Shift** and scroll pans.
+- **Save:** the editor reads the timeline back from the leader before it says
+  "Saved". A running show keeps its old cues until the next Play.
+- **Try it now** sends one OSC message straight away, without saving. MIDI cues
+  cannot be tried yet.
+
+Cues after the end of the film are kept and mentioned, but they never play.
 
 ## MIDI Message Format
 
@@ -129,7 +188,7 @@ python3 tools/midi_tools.py inspect my_schedule.mid
 ├── kitchensync.ini          # Main configuration
 ├── video_file.mp4           # Video to play
 ├── schedule.json            # MIDI relay schedule
-└── desktop-background.png   # Optional background
+└── desktop-background.png   # Optional, replaces the kSync idle screen
 ```
 
 ### Supported Schedule Files
