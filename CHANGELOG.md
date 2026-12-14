@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### A Percent Sign in a Setting (2026-12-14)
+
+- **Fixed**: a WiFi password, film name or any other setting with a `%` read back as empty, and saving one failed. `%` is now an ordinary character (`_new_parser` in `src/config/manager.py`). Tests: `tests/test_config_values.py`.
+
 ### A Password for the Web Page (2026-12-14)
 
 - **Other devices now need a password to open the web UI.** The computer that runs the controller does not. Behaviour change: until a password is set, phones and other computers are turned away. Set one under Password in the top bar, or with `python3 src/remote/controller.py --set-password` on a controller without a screen.

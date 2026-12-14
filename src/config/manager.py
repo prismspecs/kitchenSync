@@ -103,6 +103,14 @@ EDITABLE_CONFIG_FIELDS = {
     ],
 }
 
+
+def _new_parser() -> configparser.ConfigParser:
+    """A "%" is an ordinary character here. By default configparser gives it a
+    meaning, and a film or a WiFi password that contains one could not be saved
+    and read back as missing."""
+    return configparser.ConfigParser(interpolation=None)
+
+
 class ConfigurationError(Exception):
     """Raised when configuration loading fails"""
     pass
@@ -187,7 +195,7 @@ class ConfigManager:
     """Central configuration manager for kSync"""
 
     def __init__(self, config_file: Optional[str] = None):
-        self.config = configparser.ConfigParser()
+        self.config = _new_parser()
         self.config_file = config_file
         self.usb_config_path = None
         self._usb_mount_point = None
@@ -278,7 +286,7 @@ class ConfigManager:
         section is removed, so legacy two-section files converge to the
         unified layout and can never shadow an edit again.
         """
-        local_config = configparser.ConfigParser()
+        local_config = _new_parser()
         if os.path.exists(target_file):
             local_config.read(target_file)
 
@@ -337,7 +345,7 @@ class ConfigManager:
         """Rewrite the config as a single unified [KITCHENSYNC] section
         containing only the role's whitelisted keys."""
         role_name = role or self.role_name()
-        cleaned = configparser.ConfigParser()
+        cleaned = _new_parser()
         cleaned["KITCHENSYNC"] = {}
 
         # Determine if we are updating the current config
