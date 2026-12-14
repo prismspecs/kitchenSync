@@ -61,6 +61,8 @@ dormant = feature currently off in production.
 | position_poll_interval | float (0.05) | gst driver poll thread | all | yes (Advanced) | prod |
 | video_width / video_height | int (0/0) | gst driver sink caps | all | yes (Advanced) | 0 = native |
 | crop_mode | choice ("letterbox") | gst driver sink | all | yes | prod ("letterbox"/"crop-to-fill") |
+| display_mode | choice ("mirror") | screen_keeper, get_video_driver | L,C | Films panel | prod. "mirror" or "separate". Only matters with several displays. Not in `EDITABLE_CONFIG_FIELDS`: the Films panel sets it |
+| display_films | JSON ("{}") | DisplaysDriver, announcements | L,C | Films panel | prod. `{"DisplayPort-1": "left.mp4"}` by xrandr output name. Displays not listed show `video_file` |
 | overlay | bool (false) | debug overlay | all | yes | fragile historically (archaeology E2) |
 | enable_audio | bool (true; ini ships false) | gst driver flags | all | yes | prod. false → fakesink audio + flag stripped |
 | audio_output | choice ("hdmi") | setup/audio routing | L,C | yes | prod |

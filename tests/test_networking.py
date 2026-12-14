@@ -93,6 +93,19 @@ class TestCommandListener(unittest.TestCase):
             listener.stop_listening()
 
 
+class TestDisplaysReport(unittest.TestCase):
+    """What a follower says about its displays reaches the controller."""
+
+    def test_travels_with_the_heartbeat(self):
+        report = {"mode": "separate", "films": {"DP-1": "left.mp4"}, "list": []}
+        listener, manager = CommandListener(), CommandManager()
+        listener.send_message = lambda message: manager._handle_default_message(message, ("127.0.0.1", 5006))
+        listener.send_heartbeat("collab-1", displays=report)
+        self.assertEqual(manager.collaborators["collab-1"]["displays"], report)
+        listener.send_heartbeat("collab-1")
+        self.assertIsNone(manager.collaborators["collab-1"]["displays"])
+
+
 class TestCommandManagerLatency(unittest.TestCase):
     def test_rtt_is_recorded_from_pong_only(self):
         manager = CommandManager()

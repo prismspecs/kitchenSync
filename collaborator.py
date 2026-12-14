@@ -33,6 +33,7 @@ from core.node_common import (
     start_device_update,
     read_recent_log,
 )
+from ui.displays import DisplayReport
 from ui.window_manager import hide_mouse_cursor
 
 
@@ -60,6 +61,7 @@ class CollaboratorPi:
         # Core Components
         self.system_state = SystemState()
         self.video_manager = VideoFileManager(self.config.video_file, self.config.usb_mount_point)
+        self.displays = DisplayReport()
 
         # Video Driver
         driver_name = self.config.video_driver
@@ -217,6 +219,7 @@ class CollaboratorPi:
                         sync_deviation=self._current_deviation,
                         playback_rate=self._current_playback_rate,
                         pi_model=get_pi_model(),
+                        displays=self.displays.read(self.config, video_file),
                     )
                 except Exception as e:
                     log_warning(f"Failed to send heartbeat: {e}", component="collaborator")

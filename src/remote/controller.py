@@ -803,6 +803,9 @@ def build_ui_state() -> Dict[str, Any]:
                 "message": config_messages.get(device_id),
                 "media": media_snapshots.get(device_id),
                 "pi_model": info.get("pi_model", ""),
+                # None: an older version, or a computer whose displays are not
+                # for kSync to arrange.
+                "displays": info.get("displays"),
             }
         )
 
@@ -1818,6 +1821,7 @@ def _handle_leader_announce(msg: Dict[str, Any], addr: tuple) -> None:
         "duration": msg.get("duration"),
         "hard_seeks": 0,
         "pi_model": msg.get("pi_model", ""),
+        "displays": msg.get("displays"),
     }
 
 

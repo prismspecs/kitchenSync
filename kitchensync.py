@@ -191,6 +191,8 @@ class kSyncAutoStart:
             "video_file": self.config.video_file,
             "overlay": str(self.config.debug_mode).lower(),
             "usb_mount_point": self.config.usb_mount_point or "",
+            # Also for the screen keeper, which reads the local file only.
+            "display_mode": self.config.display_mode,
         }
         self.config.update_local_config("ksync.ini", updates)
 

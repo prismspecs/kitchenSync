@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """What a leader does with Play, Stop, saved settings and cue outputs."""
 
+import os
 import sys
+import tempfile
 import threading
 import unittest
 from pathlib import Path
@@ -97,6 +99,42 @@ class TestFilmPosition(unittest.TestCase):
         self.assertEqual(node._film_report(), {"position": None, "duration": None})
 
 
+class TestDisplays(unittest.TestCase):
+    """Choosing a film for one display must reach the player, so it restarts
+    kSync. Both settings must survive the save."""
+
+    def save(self, updates, text="[KITCHENSYNC]\nrole = leader\nvideo_file = film.mp4\n"):
+        with tempfile.TemporaryDirectory() as folder, patch.object(leader.os, "execv") as restart, \
+                patch.object(leader.time, "sleep"):
+            before = os.getcwd()
+            os.chdir(folder)
+            try:
+                Path("ksync.ini").write_text(text)
+                node = make_leader()
+                node.config = leader.ConfigManager("ksync.ini")
+                node.command_manager = MagicMock()
+                node._handle_config_update({"updates": updates}, ANY_ADDRESS)
+                saved = leader.ConfigManager("ksync.ini")
+            finally:
+                os.chdir(before)
+        return saved, restart.called
+
+    def test_a_film_for_one_display_is_saved_and_starts(self):
+        saved, restarted = self.save({"display_mode": "separate", "display_films": '{"DP-1": "50% left.mp4"}'})
+        self.assertTrue(restarted)
+        self.assertEqual(saved.display_mode, "separate")
+        self.assertEqual(saved.display_films, {"DP-1": "50% left.mp4"})
+        self.assertEqual(saved.video_file, "film.mp4")
+
+    def test_saving_the_same_again_does_not_interrupt_the_film(self):
+        _, restarted = self.save({"display_mode": "mirror", "display_films": "{}"})
+        self.assertFalse(restarted)
+
+    def test_both_roles_keep_the_settings(self):
+        for role in ("leader", "collaborator"):
+            self.assertLessEqual({"display_mode", "display_films"}, CONFIG_ROLE_KEYS[role])
+
+
 class TestRepeatedRequests(unittest.TestCase):
     """The controller sends every command directly and by broadcast, so each
     one arrives twice. "Try it now" must still move a motor once."""
@@ -139,7 +177,7 @@ class TestSavedSettings(unittest.TestCase):
         node = make_leader()
         node.command_manager = SimpleNamespace(send_command=MagicMock())
         node.config = SimpleNamespace(
-            device_id="long-wall",
+            device_id="long-wall", display_mode="mirror", display_films={},
             get_editable_values=MagicMock(side_effect=[before, after]),
             clean_and_save_config=MagicMock(),
         )

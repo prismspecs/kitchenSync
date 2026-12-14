@@ -290,6 +290,7 @@ class TestRemoteController(unittest.TestCase):
                         "online": True,
                         "video_file": "clip.mp4",
                         "last_seen": 1234.0,
+                        "displays": {"mode": "mirror", "films": {}, "list": []},
                     }
                 },
                 "get_average_rtt": lambda self: 0.0,
@@ -323,6 +324,7 @@ class TestRemoteController(unittest.TestCase):
         leader = next(device for device in state["devices"] if device["device_id"] == "leader-1")
         self.assertEqual(leader["role"], "leader")
         self.assertEqual(leader["last_seen"], 1234.0)
+        self.assertEqual(leader["displays"]["mode"], "mirror")
 
     def test_the_reported_position_counts_on_until_the_next_report(self):
         info = {"is_playing": True, "position": 30.0, "duration": 33.0, "position_at": 100.0}

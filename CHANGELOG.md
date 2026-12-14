@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Several Displays on One Computer (2026-12-14)
+
+- **A computer with more than one display can mirror a film or show a different one on each.** In the web UI open a screen's films, pick a display (or "Both displays"), then choose its film. The choice appears only on a screen with more than one display. The main page shows the films side by side.
+- Mirroring is the default and now deliberate: `screen_keeper.py` puts all displays at the same place in a resolution they share. Before, it depended on which display was plugged in first. A display that is alone keeps its resolution.
+- With a film each, the displays sit side by side and `DisplaysDriver` runs one player per display on one clock. The film of the device (`video_file`) has the sound and the timeline. Films of the same length stay together, others loop on their own.
+- Displays can come and go while it plays. A film belongs to the socket, so a missing TV does not push its film onto another display.
+- New keys `display_mode` (`mirror` or `separate`) and `display_films`. Devices report their displays in `leader_announce` and the heartbeat. Everyone who mirrors or has one display keeps plain `GstDriver`.
+- The idle screen is painted once per display.
+- Code: `src/ui/displays.py`, `src/ui/display_window.py`, `src/video/drivers/displays_driver.py`, `static/js/displays.js`. Tests: `tests/test_displays.py`, `tests/test_displays_driver.py`, `tests/test_screen_keeper.py`.
+
 ### A Percent Sign in a Setting (2026-12-14)
 
 - **Fixed**: a WiFi password, film name or any other setting with a `%` read back as empty, and saving one failed. `%` is now an ordinary character (`_new_parser` in `src/config/manager.py`). Tests: `tests/test_config_values.py`.

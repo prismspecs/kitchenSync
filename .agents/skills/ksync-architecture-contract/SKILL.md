@@ -105,8 +105,18 @@ UI re-pulls config at +4s/+9s.
 
 **Screen**: `kitchensync.py` starts `src/ui/screen_keeper.py` before the network
 bootstrap, as a separate process that outlives the exec into leader/collaborator. It
-turns on displays that were connected after X started and paints the idle screen on
-the X root window. The video window covers it; nothing has to show or hide it.
+arranges the displays, turns on those connected after X started, and paints the idle
+screen on the X root window. The video window covers it; nothing has to show or hide it.
+
+**Several displays on one computer**: the keeper arranges (`src/ui/displays.py`), the
+player follows what it finds; they share only `display_mode` in `ksync.ini`.
+`mirror`: all outputs at 0,0, plain `GstDriver`, the window manager does fullscreen.
+`separate`: outputs side by side, `DisplaysDriver` (a `GstDriver` that plays
+`video_file`, plus one silent `GstDriver` per other display). Every one draws in a
+`DisplayWindow` that bypasses the window manager, because that only knows
+"fullscreen", not on which display. Position, sync, sound and cues come from
+`video_file` alone, also while its display is missing. The other players are slaved to
+its clock with the netclock join, so equal-length films stay frame-locked.
 
 ## Invariants (violation = incident)
 

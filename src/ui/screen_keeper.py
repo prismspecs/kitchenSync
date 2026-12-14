@@ -4,19 +4,21 @@ Keeps a kSync screen lit.
 
 Two jobs, both on a node that owns its X session:
 
-1. Turn on a display that was plugged in or switched on after X started. X only
-   sets a mode for displays it finds at startup, so a TV switched on later stays
-   dark while the video plays to nobody.
+1. Arrange the displays (displays.py): the same picture on all of them, or each
+   in its own place. That includes turning on one that was plugged in or switched
+   on after X started. X only sets a mode for displays it finds at startup, so a
+   TV switched on later stays dark while the video plays to nobody.
 2. Paint the kSync idle screen on the desktop itself. The video window covers it
    while a video plays, so it shows exactly when nothing else does: during boot,
    with no video, after Stop, after a failure.
 
 It runs as its own process: whatever goes wrong here cannot stop playback. It
 reads the kernel's display status from /sys, which costs nothing. `xrandr`, which
-probes the display and can make a playing video stutter, runs only when a
-connected display is off.
+probes the displays and can make a playing video stutter, runs only when a display
+was plugged in or is off.
 """
 
+import configparser
 import ctypes
 import ctypes.util
 import fcntl
@@ -32,22 +34,17 @@ from typing import Dict, List, Optional, Tuple
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from core.logger import log_info, log_warning
+from ui.displays import SEPARATE, Output, arrange, display_mode, owns_the_display, read_outputs
 
 IDLE_IMAGE = Path(__file__).resolve().parent / "assets" / "idle-screen.png"
 CUSTOM_IMAGE_NAME = "desktop-background.png"
 DRM_DIR = Path("/sys/class/drm")
+# Read again and again: this process outlives the kSync that saves a new setting.
+SETTINGS = Path("ksync.ini")
 
 CHECK_SECONDS = 2.0
 # A display that refuses to turn on must not be probed on every check.
 RETRY_SECONDS = 30.0
-
-
-def owns_the_display() -> bool:
-    """True on a kSync node, False on somebody's desktop computer, where
-    changing the wallpaper or the display layout would be rude."""
-    return bool(os.environ.get("DISPLAY")) and not any(
-        os.environ.get(name) for name in ("WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP")
-    )
 
 
 def start_screen_keeper(usb_mount_point: Optional[str] = None) -> None:
@@ -87,31 +84,57 @@ def has_dark_display(connectors: Dict[str, Tuple[str, str]]) -> bool:
     return ("connected", "disabled") in connectors.values()
 
 
-def dark_outputs(xrandr_text: str) -> List[str]:
-    """Names of outputs that are connected but have no mode set."""
-    names = []
-    for line in xrandr_text.splitlines():
-        match = re.match(r"(\S+) connected\b(.*)", line)
-        if match and not re.search(r"\d+x\d+\+\d+\+\d+", match.group(2)):
-            names.append(match.group(1))
-    return names
+def has_new_display(before: Dict[str, Tuple[str, str]], now: Dict[str, Tuple[str, str]]) -> bool:
+    return any(
+        status == "connected" and before.get(name, ("",))[0] != "connected"
+        for name, (status, _) in now.items()
+    )
 
 
-def turn_on_dark_outputs() -> None:
+def wanted_mode(settings: Path) -> str:
+    parser = configparser.ConfigParser(interpolation=None)
     try:
-        listing = subprocess.run(["xrandr"], capture_output=True, text=True, timeout=15)
-        for name in dark_outputs(listing.stdout):
-            result = subprocess.run(
-                ["xrandr", "--output", name, "--auto"],
-                capture_output=True, text=True, timeout=15,
-            )
-            if result.returncode == 0:
-                # A warning so that it shows in the Logs tab without verbose logging.
-                log_warning(f"{name} was connected but dark. Turned it on.", component="screen")
-            else:
-                log_warning(f"Could not turn on {name}: {result.stderr.strip()}", component="screen")
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        parser.read(settings)
+        return display_mode(parser.get("KITCHENSYNC", "display_mode", fallback=""))
+    except (OSError, configparser.Error):
+        return display_mode("")
+
+
+def _xrandr(arguments: List[str]) -> str:
+    """Run xrandr. Returns what went wrong, "" if nothing did."""
+    result = subprocess.run(["xrandr", *arguments], capture_output=True, text=True, timeout=15)
+    return "" if result.returncode == 0 else result.stderr.strip() or f"xrandr returned {result.returncode}"
+
+
+def arrange_displays(mode: str, probe: bool) -> None:
+    try:
+        outputs = read_outputs(probe=probe)
+        changes = arrange(outputs, mode)
+        if not changes:
+            return
+        # In one go, so that each display goes black only once. If X refuses, one
+        # display may be to blame, and the others should still work.
+        if _xrandr([argument for change in changes for argument in change]):
+            for change in changes:
+                problem = _xrandr(change)
+                if problem:
+                    log_warning(f"Could not arrange {change[1]}: {problem}", component="screen")
+        _log_result(outputs, mode)
+    except (OSError, subprocess.SubprocessError) as exc:
         log_warning(f"Could not check displays: {exc}", component="screen")
+
+
+def _log_result(before: List[Output], mode: str) -> None:
+    was_lit = {output.name for output in before if output.lit}
+    lit = [output for output in read_outputs() if output.lit and output.connected]
+    for output in lit:
+        if output.name not in was_lit:
+            # A warning so that it shows in the Logs tab without verbose logging.
+            log_warning(f"{output.name} was connected but dark. Turned it on.", component="screen")
+    if len(lit) > 1:
+        what = "Each display has its own film" if mode == SEPARATE else "All displays show the same film"
+        places = ", ".join("%s %dx%d at %d,%d" % (o.name, *o.size, *o.position) for o in lit)
+        log_warning(f"{what}: {places}", component="screen")
 
 
 # ---------- Idle screen ----------
@@ -139,6 +162,14 @@ def scaled_pixels(image: Path, width: int, height: int) -> Optional[bytes]:
     return pixels
 
 
+def idle_places(outputs: List[Output], width: int, height: int) -> List[Tuple[int, int, int, int]]:
+    """Where on the desktop the idle picture goes: once per display. On the whole
+    desktop while no display is lit."""
+    places = {(*output.position, *output.size) for output in outputs if output.lit}
+    inside = [(x, y, w, h) for x, y, w, h in sorted(places) if x + w <= width and y + h <= height]
+    return inside or [(0, 0, width, height)]
+
+
 def paint_desktop(image: Path) -> bool:
     """Make the image the X desktop background. The server keeps it after we
     disconnect, so nothing has to stay running to hold it there."""
@@ -157,6 +188,7 @@ def paint_desktop(image: Path) -> bool:
         ("XCreateImage", pointer, [pointer, pointer, uint, integer, integer, pointer, uint, uint, integer, integer]),
         ("XCreatePixmap", ulong, [pointer, ulong, uint, uint, uint]),
         ("XDefaultGC", pointer, [pointer, integer]),
+        ("XFillRectangle", integer, [pointer, ulong, pointer, integer, integer, uint, uint]),
         ("XPutImage", integer, [pointer, ulong, pointer, pointer, integer, integer, integer, integer, uint, uint]),
         ("XSetWindowBackgroundPixmap", integer, [pointer, ulong, ulong]),
         ("XClearWindow", integer, [pointer, ulong]),
@@ -179,16 +211,26 @@ def paint_desktop(image: Path) -> bool:
         x11.XGetGeometry(
             display, root, *unused[:3], ctypes.byref(width), ctypes.byref(height), *unused[3:]
         )
-        pixels = scaled_pixels(image, width.value, height.value)
-        if not pixels:
-            return False
+        try:
+            outputs = read_outputs()
+        except (OSError, subprocess.SubprocessError):
+            outputs = []
         z_pixmap, bits_per_row_unit = 2, 32
-        picture = x11.XCreateImage(
-            display, x11.XDefaultVisual(display, 0), depth, z_pixmap, 0,
-            ctypes.cast(ctypes.c_char_p(pixels), pointer), width, height, bits_per_row_unit, 0,
-        )
         canvas = x11.XCreatePixmap(display, root, width, height, depth)
-        x11.XPutImage(display, canvas, x11.XDefaultGC(display, 0), picture, 0, 0, 0, 0, width, height)
+        brush = x11.XDefaultGC(display, 0)  # black to begin with
+        x11.XFillRectangle(display, canvas, brush, 0, 0, width, height)
+        pictures = {}
+        for x, y, w, h in idle_places(outputs, width.value, height.value):
+            if (w, h) not in pictures:
+                pictures[w, h] = scaled_pixels(image, w, h)
+            pixels = pictures[w, h]
+            if not pixels:
+                return False
+            picture = x11.XCreateImage(
+                display, x11.XDefaultVisual(display, 0), depth, z_pixmap, 0,
+                ctypes.cast(ctypes.c_char_p(pixels), pointer), w, h, bits_per_row_unit, 0,
+            )
+            x11.XPutImage(display, canvas, brush, picture, 0, 0, x, y, w, h)
         x11.XSetWindowBackgroundPixmap(display, root, canvas)
         x11.XClearWindow(display, root)
         log_info(f"Idle screen painted at {width.value}x{height.value}", component="screen")
@@ -204,21 +246,19 @@ def run(image: Path) -> None:
     def paint() -> None:
         subprocess.run([sys.executable, __file__, "--paint", str(image)], timeout=60, check=False)
 
-    last_seen, last_attempt = None, float("-inf")
+    last, last_attempt = ({}, None), float("-inf")
     while True:
-        seen = read_connectors()
-        dark = has_dark_display(seen)
-        if seen != last_seen or (dark and time.monotonic() - last_attempt > RETRY_SECONDS):
-            if dark:
-                last_attempt = time.monotonic()
-                turn_on_dark_outputs()
-                seen = read_connectors()
+        connectors, mode = read_connectors(), wanted_mode(SETTINGS)
+        dark = has_dark_display(connectors)
+        if (connectors, mode) != last or (dark and time.monotonic() - last_attempt > RETRY_SECONDS):
+            last_attempt = time.monotonic()
+            arrange_displays(mode, probe=dark or has_new_display(last[0], connectors))
             try:
-                # The desktop changes size with the display, so paint it again.
+                # The desktop changes size with the displays, so paint it again.
                 paint()
             except (OSError, subprocess.TimeoutExpired) as exc:
                 log_warning(f"Could not show the idle screen: {exc}", component="screen")
-            last_seen = seen
+            last = read_connectors(), mode
         time.sleep(CHECK_SECONDS)
 
 

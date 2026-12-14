@@ -60,9 +60,12 @@ gst-inspect-1.0 | grep -E "v4l2(sl)?h?(264|265|evc)"
 - `kitchensync.py` — boot entry point (systemd `kitchensync.service`). Loads
   `ksync.ini` (USB root takes priority over local), then `execv`s into the
   role: `leader.py --auto` or `collaborator.py`.
-- `src/ui/screen_keeper.py` — started by `kitchensync.py`, runs beside playback. Turns
+- `src/ui/screen_keeper.py` — started by `kitchensync.py`, runs beside playback.
+  Arranges the displays (mirrored, or side by side when each has its own film), turns
   on a TV that was connected or switched on after X started, and paints the kSync idle
   screen behind the video window. Does nothing on a desktop computer.
+- `src/video/drivers/displays_driver.py` — used instead of `gst_driver.py` when each
+  display has its own film: one player per display, on one clock.
 - `leader.py` — loads and plays the video, broadcasts sync ticks, sends the
   `start` command, answers web-UI/config/discovery messages.
 - `collaborator.py` — listens for commands + sync ticks, plays the video,

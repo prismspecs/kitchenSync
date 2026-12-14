@@ -10,6 +10,7 @@ import subprocess
 from typing import Optional, Dict, Any
 
 from core.logger import log_info, log_warning, log_error
+from ui.displays import display_mode, parse_films
 
 
 # The config is UNIFIED: every key lives in the single [KITCHENSYNC] section.
@@ -19,7 +20,7 @@ from core.logger import log_info, log_warning, log_error
 CONFIG_ROLE_KEYS = {
     "leader": {
         "role", "device_id", "overlay", "enable_system_logging", "enable_audio", "audio_output",
-        "enable_caching", "crop_mode",
+        "enable_caching", "crop_mode", "display_mode", "display_films",
         "video_file", "schedule_file", "video_driver", "sync_port", "tick_interval",
         "max_drift", "min_drift", "kp", "min_rate", "max_rate", "max_samples",
         "video_width", "video_height", "position_poll_interval", "remote_sync_mode",
@@ -30,6 +31,7 @@ CONFIG_ROLE_KEYS = {
     "collaborator": {
         "role", "device_id", "overlay", "enable_system_logging", "enable_audio",
         "enable_caching", "enable_latency_compensation", "crop_mode",
+        "display_mode", "display_films",
         "video_file", "video_driver", "midi_port", "sync_port",
         "video_width", "video_height", "position_poll_interval", "remote_sync_mode", "sync_mode",
         "enable_deviation_log", "netclock_max_drift", "netclock_port", "video_offset",
@@ -408,6 +410,14 @@ class ConfigManager:
 
     @property
     def crop_mode(self) -> str: return self.get("crop_mode", "letterbox")
+
+    # With several displays on this device. Not among the editable fields: the
+    # web UI sets both where films are chosen (src/ui/displays.py).
+    @property
+    def display_mode(self) -> str: return display_mode(self.get("display_mode"))
+
+    @property
+    def display_films(self) -> Dict[str, str]: return parse_films(self.get("display_films"))
 
     @property
     def device_id(self) -> str:

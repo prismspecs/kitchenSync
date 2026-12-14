@@ -627,6 +627,7 @@ class CommandManager:
                 "sync_deviation": msg.get("sync_deviation", 0.0),
                 "playback_rate": msg.get("playback_rate", 1.0),
                 "pi_model": msg.get("pi_model", ""),
+                "displays": msg.get("displays"),
             }
 
     def get_collaborators(self) -> Dict[str, Dict]:
@@ -754,7 +755,7 @@ class CommandListener:
             self._send_sock = None
             self._broadcast_ip = None
 
-    def send_heartbeat(self, device_id: str, status: str = "ready", hard_seeks: int = 0, video_file: str = "", is_optimized: bool = False, video_driver: str = "", sync_deviation: float = 0.0, playback_rate: float = 1.0, pi_model: str = "") -> None:
+    def send_heartbeat(self, device_id: str, status: str = "ready", hard_seeks: int = 0, video_file: str = "", is_optimized: bool = False, video_driver: str = "", sync_deviation: float = 0.0, playback_rate: float = 1.0, pi_model: str = "", displays: Optional[Dict[str, Any]] = None) -> None:
         """Send heartbeat to leader"""
         heartbeat = {
             "type": "heartbeat",
@@ -767,5 +768,6 @@ class CommandListener:
             "sync_deviation": sync_deviation,
             "playback_rate": playback_rate,
             "pi_model": pi_model,
+            "displays": displays,
         }
         self.send_message(heartbeat)

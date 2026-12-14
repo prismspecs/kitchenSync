@@ -71,6 +71,8 @@ class TestLeaderConfigTargeting(unittest.TestCase):
                 device_id="pi5_1",
                 clean_and_save_config=MagicMock(),
                 get_editable_values=lambda role: {},
+                display_mode="mirror",
+                display_films={},
             ),
             command_manager=SimpleNamespace(send_command=MagicMock()),
             video_path="media/current_video.mp4",

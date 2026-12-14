@@ -40,6 +40,7 @@ from core.node_common import (
     start_device_update,
     read_recent_log,
 )
+from ui.displays import DisplayReport
 from ui.interface import CommandInterface, StatusDisplay
 from ui.window_manager import hide_mouse_cursor
 from protocols.midi_handler import MidiManager, MidiScheduler, find_serial_port, is_midi_cue
@@ -82,6 +83,7 @@ class LeaderPi:
         self.system_state = SystemState()
         self.video_manager = VideoFileManager(self.config.video_file, self.config.usb_mount_point)
         self.schedule = Schedule(self.config.schedule_file)
+        self.displays = DisplayReport()
 
         # Video Driver
         self.video_driver_name = "none"
@@ -234,6 +236,7 @@ class LeaderPi:
             "is_playing": self._is_playing(),
             "is_optimized": is_optimized,
             "pi_model": get_pi_model(),
+            "displays": self.displays.read(self.config, Path(self.video_path).name if self.video_path else ""),
             # Last, so the position is as fresh as possible when it is sent.
             **self._film_report(),
         }
@@ -260,7 +263,7 @@ class LeaderPi:
             self.video_driver_name = "none"
             return
         driver_type = type(self.video_player).__name__
-        if driver_type == "GstDriver":
+        if driver_type in ("GstDriver", "DisplaysDriver"):
             sink = getattr(self.video_player, "video_sink_name", None)
             self.video_driver_name = "gst (fakesink)" if sink == "fakesink" else "gst"
         elif driver_type == "MockVideoDriver":
@@ -798,9 +801,16 @@ class LeaderPi:
         updates = msg.get("updates", {})
         log_info(f"Applying leader config updates: {sorted(updates)}", component="leader")
 
-        before = self.config.get_editable_values("leader")
+        def settings() -> dict:
+            return {
+                **self.config.get_editable_values("leader"),
+                "display_mode": self.config.display_mode,
+                "display_films": self.config.display_films,
+            }
+
+        before = settings()
         self.config.clean_and_save_config("ksync.ini", updates, role="leader")
-        after = self.config.get_editable_values("leader")
+        after = settings()
         changed = sorted(key for key in after if after[key] != before.get(key))
 
         response = {

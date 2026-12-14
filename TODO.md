@@ -20,5 +20,5 @@ cleanup execution follows `docs/CLEANUP_REPORT.md`.
     - Test on a real 4K screen.
   - [ ] Leader hotspot on the Realtek RTL8821CE (it reports AP mode support, but hosting hasn't been tested).
   - [ ] USB provisioning (`ksync.ini` on a stick) via the new `/media/usb-*` auto-mount.
-  - [ ] Multi-screen output (3×1080p or 1×4K).
+  - [ ] Several displays: 2×1080p works, mirrored or with a film each (2026-12-14). Untested: 3×1080p, 4K, displays of different resolutions, and a Pi with two.
   - [ ] PCs have no device tree, so `pi_model` is empty. The web UI shows no model, and auto-transcode falls back to HEVC, which is fine on AMD. The proper fix is ROADMAP A0 (`platform` + `decode_profile`).

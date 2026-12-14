@@ -98,6 +98,10 @@ class GstDriver(VideoDriver):
         self._gapless_looping = False
         self._decoders_prioritized = False
         self.net_time_provider = None
+        # Set by DisplaysDriver: the window to draw in, one per display. Without
+        # one, the window manager makes the player's own window fullscreen.
+        self.window = None
+        self._crop = None
         # Netclock client state: set via use_network_clock(), consumed in play()
         self._net_clock = None
         self._net_base_time = None
@@ -340,9 +344,9 @@ class GstDriver(VideoDriver):
         if getattr(self, "crop_mode", "letterbox") == "crop-to-fill":
             tw, th = self.video_width, self.video_height
             if tw <= 0 or th <= 0:
-                tw, th = get_screen_resolution()
+                tw, th = self.window.place[2:] if self.window else get_screen_resolution()
             if tw > 0 and th > 0:
-                crop_str = f"aspectratiocrop aspect-ratio={tw}/{th} ! "
+                crop_str = f"aspectratiocrop name=crop aspect-ratio={tw}/{th} ! "
 
         if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
             # build a GL bin with native window size control
@@ -361,7 +365,8 @@ class GstDriver(VideoDriver):
                     )
                 sink_bin = Gst.parse_bin_from_description(bin_desc, True)
                 if sink_bin:
-                    self._start_window_management_task()
+                    self._crop = sink_bin.get_by_name("crop") if crop_str else None
+                    self._show_in_window(sink_bin.get_by_name("sink"))
                     return sink_bin, "gl-optimized-bin"
             except Exception as e:
                 log_warning(f"Gst: Failed to create GL sink bin: {e}")
@@ -369,9 +374,23 @@ class GstDriver(VideoDriver):
         for sink_name in self._preferred_sink_names():
             sink = Gst.ElementFactory.make(sink_name, "videosink")
             if sink:
-                self._start_window_management_task()
+                self._show_in_window(sink)
                 return sink, sink_name
         return None, None
+
+    def _show_in_window(self, sink):
+        if self.window:
+            GstVideo.VideoOverlay.set_window_handle(sink, self.window.xid)
+        else:
+            self._start_window_management_task()
+
+    def move_window(self, place) -> None:
+        """Follow a display that changed its place or its resolution."""
+        if not self.window or place == self.window.place:
+            return
+        self.window.move(place)
+        if self._crop and not (self.video_width and self.video_height):
+            Gst.util_set_object_arg(self._crop, "aspect-ratio", f"{place[2]}/{place[3]}")
 
     def _start_window_management_task(self):
         """Launch a background thread to find and resize the video window."""
@@ -795,6 +814,15 @@ class GstDriver(VideoDriver):
             flags |= Gst.SeekFlags.ACCURATE
         else:
             flags |= Gst.SeekFlags.KEY_UNIT
+
+        stop_type, stop = Gst.SeekType.NONE, -1
+        if self.window and self._gapless_looping:
+            # Keep looping without a gap, or the displays drift apart a little
+            # more at the end of each film.
+            found, duration = self.pipeline.query_duration(Gst.Format.TIME)
+            if found and duration > 0:
+                flags |= Gst.SeekFlags.SEGMENT
+                stop_type, stop = Gst.SeekType.SET, duration
         
         self.is_seeking = True
         # Do NOT update _cached_position here. 
@@ -805,7 +833,7 @@ class GstDriver(VideoDriver):
             Gst.Format.TIME, 
             flags, 
             Gst.SeekType.SET, nanos,
-            Gst.SeekType.NONE, -1
+            stop_type, stop
         )
         
         if not success:
@@ -968,6 +996,12 @@ class GstDriver(VideoDriver):
             log_error(f"Gst: Failed to configure network clock: {e}", component="video")
             return False
 
+    def follow_clock(self, clock, base_time: int) -> None:
+        """Play as if started at base_time on this clock. Takes effect in play()."""
+        self.pipeline.use_clock(clock)
+        self._net_clock = clock
+        self._net_base_time = int(base_time)
+
     def netclock_realign(self, leader_position: float, margin: float = 0.5) -> bool:
         """Re-join the leader's timeline while PLAYING.
 
@@ -1018,7 +1052,7 @@ class GstDriver(VideoDriver):
 
     def set_fullscreen(self, enabled: bool) -> None:
         """Attempt to make the video window fullscreen using window management tools."""
-        if not enabled:
+        if not enabled or self.window:
             return
 
         def fullscreen_task():
