@@ -154,24 +154,9 @@ tr:nth-child(odd) td {
 }
 
 .media-source {
-    font-size: 9px;
-    font-weight: bold;
-    padding: 1px 3px;
-    border-radius: 3px;
-    text-transform: uppercase;
+    font-size: 12px;
+    color: #666;
     flex-shrink: 0;
-}
-
-.source-usb {
-    background: #e1f5fe;
-    color: #01579b;
-    border: 1px solid #b3e5fc;
-}
-
-.source-local {
-    background: #f1f8e9;
-    color: #33691e;
-    border: 1px solid #ddc977;
 }
 
 .media-item-details {
@@ -188,25 +173,13 @@ tr:nth-child(odd) td {
 }
 
 .optimized-badge {
-    background-color: #2e7d32;
-    color: white;
-    font-size: 9px;
-    font-weight: bold;
-    padding: 1px 3px;
-    border-radius: 3px;
-    text-transform: uppercase;
-    display: inline-block;
+    font-size: 12px;
+    color: #666;
 }
 
 .not-optimized-badge {
-    background-color: #ef6c00;
-    color: white;
-    font-size: 9px;
-    font-weight: bold;
-    padding: 1px 3px;
-    border-radius: 3px;
-    text-transform: uppercase;
-    display: inline-block;
+    font-size: 12px;
+    color: #666;
 }
 
 .media-name {
@@ -377,10 +350,8 @@ select {
 .advanced-header {
     font-weight: bold;
     margin-bottom: 8px;
-    color: #666;
-    font-size: 11px;
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
+    color: #444;
+    font-size: 13px;
 }
 
 .advanced-fields {

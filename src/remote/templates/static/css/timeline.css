@@ -1,0 +1,820 @@
+/* The timeline editor. Proportions come from draft C ("Line"); colours and type
+   from app.css. Design decisions: .agents/skills/ksync-interface-design */
+
+body[data-route="schedule"] .view {
+    display: flex;
+    max-width: none;
+    padding: 0;
+}
+
+.tl {
+    --side: 56px;            /* page margin */
+    --start: 168px;          /* where 0:00 sits, in line with the tools above it */
+    --lane: 34px;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    overflow: hidden;
+    font-size: 16px;
+}
+
+.tl [hidden] {
+    display: none;
+}
+
+.tl .btn {
+    height: 44px;
+    padding: 0 16px;
+    font-size: 15px;
+    white-space: nowrap;
+}
+
+.tl-say {
+    margin: 56px auto;
+}
+
+/* ---------- Picture, screens and the chosen cue ---------- */
+
+.tl-stage {
+    position: relative;
+    flex: 1 0 auto;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 32px 48px;
+    padding: 18px var(--side) 24px;
+}
+
+/* Where the line stands, large enough to read from across the room. */
+.tl-clock {
+    position: absolute;
+    right: 40px;
+    bottom: 0;
+    font-size: 330px;
+    font-weight: 500;
+    line-height: 300px;
+    font-variant-numeric: tabular-nums;
+    color: var(--surface-3);
+    pointer-events: none;
+    user-select: none;
+}
+
+:root[data-theme="dark"] .tl-clock {
+    color: var(--surface);
+}
+
+.tl-stage > :not(.tl-clock) {
+    position: relative;
+}
+
+.tl-screens {
+    flex: 0 0 170px;
+    display: flex;
+    flex-direction: column;
+    max-height: 420px;
+    overflow-y: auto;
+}
+
+.tl-screens button {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    min-height: 56px;
+    padding: 4px 0;
+    border: 0;
+    background: none;
+    color: var(--muted);
+    line-height: 20px;
+    text-align: left;
+}
+
+.tl-screens button > span:last-child {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.tl-screens small {
+    font-size: 13px;
+    font-weight: 400;
+    line-height: 17px;
+    color: var(--muted);
+}
+
+.tl-screens button:hover,
+.tl-screens button[aria-pressed="true"] {
+    color: var(--ink);
+}
+
+.tl-screens button[aria-pressed="true"] {
+    font-weight: 600;
+}
+
+.tl-picture {
+    flex: 3 1 420px;
+    min-width: 0;
+    max-width: min(100%, 78vh);
+    aspect-ratio: 16 / 9;
+    display: grid;
+    place-items: center;
+    background: #000;
+    color: #f1f4f2;
+    box-shadow: 0 44px 70px -34px rgba(20, 23, 26, 0.45);
+}
+
+:root[data-theme="dark"] .tl-picture {
+    box-shadow: none;
+}
+
+.tl-picture video {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+}
+
+.tl-picture p {
+    max-width: 30ch;
+    padding: 20px;
+    text-align: center;
+}
+
+.tl-picture-controls {
+    position: absolute;
+    left: 12px;
+    bottom: 12px;
+    display: flex;
+    gap: 8px;
+}
+
+.tl .tl-picture-controls .btn {
+    height: 36px;
+    padding: 0 12px;
+    border-color: transparent;
+    font-size: 14px;
+}
+
+/* As tall as a cue's form, so the line stays put when one opens. */
+.tl-side {
+    flex: 1 1 330px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    min-width: 0;
+    min-height: 392px;
+    max-width: 420px;
+}
+
+.tl-title {
+    display: block;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    font-size: 42px;
+    font-weight: 600;
+    line-height: 52px;
+    overflow-wrap: anywhere;
+}
+
+input.tl-title {
+    font-size: 34px;
+    border-bottom: 2px solid var(--ink);
+    border-radius: 0;
+}
+
+input.tl-title::placeholder {
+    color: var(--faint);
+    opacity: 1;
+}
+
+input.tl-title:focus {
+    outline: 0;
+    border-color: var(--accent);
+}
+
+.tl-sentence {
+    margin-top: 10px;
+    max-width: 320px;
+    font-size: 18px;
+    line-height: 27px;
+    color: var(--ink-2);
+}
+
+.tl-facts {
+    max-width: 360px;
+    margin-top: 16px;
+    padding-top: 8px;
+    border-top: 2px solid var(--ink);
+    font-size: 15px;
+}
+
+.tl-facts div {
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
+    line-height: 28px;
+}
+
+.tl-facts dt {
+    flex: none;
+    color: var(--muted);
+}
+
+.tl-facts dd {
+    overflow: hidden;
+    font-family: var(--mono);
+    font-size: 14px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.tl-form {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px 14px;
+    margin-top: 16px;
+}
+
+.tl-field.is-wide {
+    grid-column: 1 / -1;
+}
+
+.tl-field label {
+    display: block;
+    margin-bottom: 5px;
+    font-size: 14px;
+    color: var(--muted);
+}
+
+.tl-field input,
+.tl-field select {
+    width: 100%;
+    height: 44px;
+    padding: 0 12px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    font-size: 15px;
+    font-weight: 500;
+}
+
+#tl-time,
+#tl-address,
+#tl-args,
+#tl-target {
+    font-family: var(--mono);
+    font-size: 14px;
+}
+
+.tl-field input:focus,
+.tl-field select:focus {
+    border-color: var(--accent);
+}
+
+.tl-field input[aria-invalid="true"] {
+    border-color: var(--red);
+}
+
+.tl-field input::placeholder {
+    color: var(--faint);
+    opacity: 1;
+}
+
+.tl-help {
+    margin-top: 10px;
+    font-size: 14px;
+    line-height: 1.35;
+    color: var(--muted);
+}
+
+.tl-help:empty,
+.tl-error:empty {
+    display: none;
+}
+
+.tl-error {
+    margin-top: 12px;
+    font-size: 15px;
+    color: var(--red);
+}
+
+.tl-form-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 16px;
+}
+
+/* ---------- Tools ---------- */
+
+.tl-tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    min-height: 44px;
+    padding: 0 72px 0 var(--start);
+}
+
+.tl-note {
+    flex: 1 1 200px;
+    line-height: 1.35;
+    text-align: right;
+    color: var(--muted);
+}
+
+.tl .tl-save {
+    border-color: transparent;
+    background: var(--accent);
+    color: var(--accent-ink);
+}
+
+/* ---------- The line ---------- */
+
+.tl-transport {
+    position: relative;
+    display: flex;
+    margin-top: 10px;
+}
+
+/* One line across the page. Everything else sits on it. */
+.tl-transport::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 45px;
+    height: 2px;
+    background: var(--ink);
+}
+
+.tl-left {
+    flex: none;
+    width: calc(var(--start) - 24px);
+    padding-left: var(--side);
+}
+
+.tl-play {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 64px;
+    height: 64px;
+    margin: 14px 0 46px;
+    border: 0;
+    border-radius: 50%;
+    background: var(--accent);
+    color: var(--accent-ink);
+}
+
+.tl-play:hover {
+    background: var(--ink);
+    color: var(--bg);
+}
+
+.tl-play:disabled {
+    background: var(--line-strong);
+    color: var(--bg);
+    cursor: not-allowed;
+}
+
+.tl-lane-name {
+    display: flex;
+    align-items: center;
+    height: var(--lane);
+    font-size: 14px;
+    line-height: 16px;
+    color: var(--muted);
+}
+
+.tl-lane-name span {
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow-wrap: anywhere;
+}
+
+/* Switched on at the moment the line stands at. */
+.tl-lane-name.is-on {
+    font-weight: 600;
+    color: var(--accent);
+}
+
+.tl-scroll {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: 0 72px 4px 24px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--line-strong) transparent;
+}
+
+.tl-line {
+    position: relative;
+    height: 124px;
+    cursor: pointer;
+    touch-action: pan-y;
+    user-select: none;
+}
+
+.tl-line:focus {
+    outline: 0;
+}
+
+.tl-done,
+.tl-now,
+.tl-head {
+    position: absolute;
+    pointer-events: none;
+}
+
+/* Blue is the running show, ink is where you are working. */
+.tl-done {
+    left: 0;
+    top: 44px;
+    height: 4px;
+    background: var(--accent);
+}
+
+.tl-now {
+    top: 34px;
+    width: 4px;
+    height: 24px;
+    margin-left: -2px;
+    background: var(--accent);
+}
+
+.tl-head {
+    z-index: 3;
+    top: 18px;
+    width: 4px;
+    height: 56px;
+    margin-left: -2px;
+    background: var(--ink);
+}
+
+.tl-head.is-live {
+    background: var(--accent);
+}
+
+.tl-line:focus-visible .tl-head {
+    outline: 2px solid var(--accent);
+    outline-offset: 3px;
+}
+
+.tl-head output {
+    position: absolute;
+    left: 50%;
+    bottom: 100%;
+    transform: translateX(-50%);
+    font-family: var(--mono);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 18px;
+    white-space: nowrap;
+    background: var(--bg);
+}
+
+.tl-cue {
+    position: absolute;
+    top: 23px;
+    width: 44px;
+    margin-left: -22px;
+    padding: 0;
+    border: 0;
+    background: none;
+    text-align: left;
+    cursor: grab;
+    touch-action: none;
+}
+
+.tl-cue.is-dragging {
+    z-index: 4;
+    cursor: grabbing;
+}
+
+.tl-cue:focus-visible {
+    outline: 0;
+}
+
+.tl-stop {
+    display: grid;
+    place-items: center;
+    height: 44px;
+}
+
+.tl-stop::before {
+    content: "";
+    width: 22px;
+    height: 22px;
+    border: 2px solid var(--accent);
+    border-radius: 50%;
+    background: var(--bg);
+}
+
+.tl-cue:hover .tl-stop::before {
+    border-width: 4px;
+}
+
+.tl-cue.is-past .tl-stop::before {
+    background: var(--accent);
+}
+
+.tl-cue.is-selected .tl-stop::before,
+.tl-cue:focus-visible .tl-stop::before {
+    outline: 2px solid var(--ink);
+    outline-offset: 3px;
+}
+
+.tl-label {
+    position: absolute;
+    top: 51px;
+    left: 11px;
+    width: max-content;
+    max-width: 240px;
+    line-height: 20px;
+    background: var(--bg);
+}
+
+.tl-label strong,
+.tl-label small {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.tl-label strong {
+    font-weight: 500;
+}
+
+.tl-cue.is-selected .tl-label strong {
+    font-weight: 600;
+}
+
+.tl-label small {
+    font-size: 14px;
+    color: var(--muted);
+}
+
+.tl-label time {
+    font-variant-numeric: tabular-nums;
+}
+
+.tl-label small .adv {
+    margin-left: 8px;
+    font-family: var(--mono);
+    font-size: 13px;
+}
+
+.tl-cue.is-crowded .tl-label {
+    visibility: hidden;
+}
+
+.tl-cue.is-crowded:hover,
+.tl-cue.is-crowded:focus-visible {
+    z-index: 5;
+}
+
+.tl-cue.is-crowded:hover .tl-label,
+.tl-cue.is-crowded:focus-visible .tl-label,
+.tl-cue.is-dragging .tl-label {
+    visibility: visible;
+}
+
+/* ---------- Lanes ---------- */
+
+.tl-lane {
+    position: relative;
+    height: var(--lane);
+}
+
+.tl-lane::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 16px;
+    height: 1px;
+    background: var(--line-strong);
+}
+
+.tl-span {
+    position: absolute;
+    top: 13px;
+    height: 8px;
+    background: var(--accent);
+}
+
+.tl-mark {
+    position: absolute;
+    top: 2px;
+    width: 18px;
+    height: 30px;
+    margin-left: -9px;
+    padding: 0;
+    border: 0;
+    background: linear-gradient(var(--accent), var(--accent)) center / 2px 24px no-repeat;
+    cursor: grab;
+    touch-action: none;
+}
+
+.tl-mark:hover,
+.tl-mark.is-selected,
+.tl-mark.is-dragging {
+    background-size: 6px 24px;
+}
+
+.tl-mark.is-selected {
+    background-image: linear-gradient(var(--ink), var(--ink));
+}
+
+.tl-drift svg {
+    position: relative;
+    display: block;
+    width: 100%;
+    height: var(--lane);
+}
+
+.tl-drift path {
+    fill: none;
+    stroke: var(--accent);
+    stroke-width: 2;
+    vector-effect: non-scaling-stroke;
+}
+
+.tl-empty {
+    max-width: 60ch;
+    padding: 6px 0;
+    color: var(--muted);
+}
+
+.tl-ruler {
+    position: relative;
+    height: 22px;
+    font-size: 13px;
+    line-height: 22px;
+    font-variant-numeric: tabular-nums;
+    color: var(--faint);
+}
+
+.tl-ruler span {
+    position: absolute;
+    transform: translateX(-50%);
+}
+
+/* ---------- Film and zoom ---------- */
+
+.tl-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 28px;
+    padding: 12px 72px 24px var(--start);
+}
+
+.tl-film {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 18px;
+}
+
+.tl-film strong {
+    font-weight: 600;
+}
+
+.tl-film span {
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.tl-link {
+    min-height: 44px;
+    padding: 0;
+    border: 0;
+    background: none;
+    font-weight: 500;
+    color: var(--accent);
+}
+
+.tl-link:hover {
+    text-decoration: underline;
+    text-underline-offset: 4px;
+}
+
+.tl-hint {
+    font-size: 14px;
+    color: var(--muted);
+}
+
+.tl-zoom {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-left: auto;
+}
+
+.tl .tl-zoom .btn {
+    min-width: 44px;
+    border-color: transparent;
+    background: none;
+}
+
+.tl .tl-zoom .btn:hover:enabled {
+    background: var(--surface-3);
+}
+
+/* The same line with a stop on it as the switch in the top bar. */
+.tl-zoom input {
+    width: 120px;
+    height: 44px;
+    margin: 0;
+    appearance: none;
+    background: linear-gradient(var(--muted), var(--muted)) center / 100% 2px no-repeat;
+    cursor: pointer;
+}
+
+.tl-zoom input::-webkit-slider-thumb {
+    appearance: none;
+    width: 16px;
+    height: 16px;
+    border: 2px solid var(--accent);
+    border-radius: 50%;
+    background: var(--accent);
+}
+
+.tl-zoom input::-moz-range-thumb {
+    box-sizing: border-box;
+    width: 16px;
+    height: 16px;
+    border: 2px solid var(--accent);
+    border-radius: 50%;
+    background: var(--accent);
+}
+
+@media (max-width: 1100px) {
+    .tl-clock {
+        font-size: 24vw;
+        line-height: 22vw;
+    }
+}
+
+@media (max-width: 780px) {
+    .tl {
+        --side: 18px;
+        --start: 104px;
+    }
+
+    .tl-stage {
+        gap: 22px;
+        padding-top: 18px;
+    }
+
+    .tl-clock {
+        right: 12px;
+        font-size: 34vw;
+        line-height: 30vw;
+    }
+
+    .tl-screens {
+        flex: 1 1 100%;
+        flex-direction: row;
+        gap: 0 22px;
+        overflow-x: auto;
+    }
+
+    .tl-screens button {
+        flex: none;
+        white-space: nowrap;
+    }
+
+    .tl-picture,
+    .tl-side {
+        flex: 1 1 100%;
+        min-height: 0;
+        max-width: none;
+    }
+
+    .tl-tools,
+    .tl-foot {
+        padding-right: 18px;
+        padding-left: 18px;
+    }
+
+    .tl-scroll {
+        padding-right: 28px;
+    }
+
+    .tl-zoom {
+        margin-left: 0;
+    }
+}

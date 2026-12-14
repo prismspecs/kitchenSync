@@ -8,7 +8,7 @@ let latestState = null;
 
 const REFRESH_ICON_SVG = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6"></path><path d="M1 20v-6h6"></path><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>`;
 
-console.log('remote.js v16 loaded');
+console.log('remote.js v17 loaded');
 async function postJson(path, payload) {
     const response = await fetch(path, {
         method: 'POST',
@@ -581,13 +581,12 @@ function renderMediaCell(device, leaderMedia) {
     const mediaListHtml = media.map(m => {
         const sizeMb = (m.size / (1024 * 1024)).toFixed(1);
         const sourceLabel = m.location === 'usb' ? 'USB' : 'DISK';
-        const sourceClass = m.location === 'usb' ? 'source-usb' : 'source-local';
         const infoId = 'info-' + device.device_id + '-' + m.name.replace(/[^a-zA-Z0-9]/g, '_');
         const isInfoOpen = openInfoPanels.has(infoId);
         return `
             <div class="media-item">
                 <div class="media-item-info">
-                    <span class="media-source ${sourceClass}">${sourceLabel}</span>
+                    <span class="media-source">${sourceLabel}</span>
                     <span class="media-name" title="${escapeHtml(m.path)}">${escapeHtml(m.name)}</span>
                 </div>
                 <div class="media-item-actions">

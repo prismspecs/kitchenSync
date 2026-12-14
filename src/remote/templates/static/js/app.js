@@ -5,13 +5,13 @@ const REFRESH_MS = 1500;
 const CONFIG_REQUEST_COOLDOWN_MS = 12000;
 const MEDIA_REQUEST_COOLDOWN_MS = 20000;
 const LOGS_CACHE_MS = 8000;
+// Wording only: within one frame at 25 fps a screen reads as "In sync".
+const IN_SYNC_SECONDS = 0.04;
 
 const CRITICAL_KEYS = new Set([
     'role',
     'device_id',
-    'video_file',
     'sync_mode',
-    'remote_sync_mode',
     'sync_peer_ip',
     'cluster_name',
     'wifi_ssid',
@@ -19,28 +19,100 @@ const CRITICAL_KEYS = new Set([
     'hotspot_password',
 ]);
 
-const ADVANCED_KEYS = new Set([
-    'tick_interval',
-    'latency_factor',
-    'max_drift',
-    'min_drift',
-    'kp',
-    'max_samples',
-    'min_rate',
-    'max_rate',
-    'enable_caching',
-    'enable_latency_compensation',
-    'enable_deviation_log',
-    'video_offset',
-    'midi_port',
-    'video_width',
-    'video_height',
-    'position_poll_interval',
-    'remote_sync_mode',
-    'netclock_max_drift',
-    'netclock_port',
-    'sync_port',
-]);
+const SECRET_KEYS = new Set(['wifi_password', 'hotspot_password']);
+
+/*
+ * The settings page: what goes where, in the order someone meets it. Each tab
+ * runs from everyday to specialist, and so does the page as a whole.
+ * A device decides which fields exist; this only arranges them. A field that is
+ * not listed here shows under "Other", so nothing can go missing.
+ */
+const SETTINGS_TABS = {
+    config: [
+        { title: 'Screen', keys: ['device_id', 'video_file', 'crop_mode', 'role'] },
+        { title: 'Sound', keys: ['enable_audio', 'audio_output'] },
+        { title: 'Lights, motors and more', cues: true },
+        {
+            title: 'WiFi at the venue',
+            note: 'Leave the name empty and the screens use a network of their own.',
+            keys: ['wifi_ssid', 'wifi_password'],
+        },
+    ],
+    advanced: [
+        { title: 'Files', keys: ['schedule_file', 'enable_caching', 'remote_sync_mode', 'midi_port', 'enable_midi', 'enable_osc'] },
+        { title: 'Picture size', note: 'Leave both at 0 to use the size of the film.', keys: ['video_width', 'video_height'] },
+        {
+            title: 'kSync network',
+            note: 'The private WiFi the screens make when the venue has none.',
+            keys: ['cluster_name', 'hotspot_password', 'sync_peer_ip'],
+        },
+        { title: 'Finding faults', keys: ['overlay', 'enable_system_logging', 'enable_deviation_log'] },
+        { title: 'Keeping in sync', keys: ['sync_mode', 'video_offset', 'enable_latency_compensation'] },
+        {
+            title: 'Sync tuning',
+            note: 'The defaults suit almost every show.',
+            keys: [
+                'tick_interval', 'max_drift', 'min_drift', 'kp', 'min_rate', 'max_rate', 'max_samples',
+                'position_poll_interval', 'emulated_render_lag',
+            ],
+        },
+    ],
+};
+
+const ADVANCED_TABS = new Set(['advanced', 'logs']);
+
+/* Plain words for a setting. Anything missing keeps the device's own wording. */
+const SETTING_WORDS = {
+    device_id: { label: 'Name' },
+    video_file: { label: 'Film' },
+    crop_mode: { label: 'Picture', options: { letterbox: 'Show the whole picture', 'crop-to-fill': 'Fill the screen' } },
+    role: {
+        label: 'What this screen does',
+        options: {
+            leader: 'Keeps time for the others',
+            collaborator: 'Follows the one that keeps time',
+            bystander: 'Waits to be set up',
+        },
+    },
+    enable_audio: { label: 'Play sound' },
+    audio_output: { label: 'Sound comes out of', options: { hdmi: 'The TV (HDMI)', headphone: 'The headphone jack' } },
+    wifi_ssid: { label: 'Network name' },
+    wifi_password: { label: 'Password' },
+    schedule_file: { label: 'Timeline file', help: 'Where this screen keeps its cues.' },
+    enable_caching: { label: 'Copy films from USB', help: 'Plays from the internal drive instead of the stick.' },
+    remote_sync_mode: {
+        label: 'How films are copied',
+        help: 'rsync needs SSH between the devices.',
+        options: { http: 'Over the web (standard)', rsync: 'rsync' },
+    },
+    midi_port: { label: 'MIDI port number', help: 'Only matters with more than one MIDI box.' },
+    enable_midi: { label: 'Send MIDI', help: 'This screen runs an older kSync. After an update it is automatic.' },
+    enable_osc: { label: 'Send OSC', help: 'This screen runs an older kSync. After an update it is automatic.' },
+    video_width: { label: 'Width' },
+    video_height: { label: 'Height' },
+    cluster_name: {
+        label: 'Installation name',
+        help: 'Screens only join others with the same name. Change it when two shows run in one building.',
+    },
+    hotspot_password: { label: 'Network password', help: 'At least 8 characters, the same on every screen.' },
+    sync_peer_ip: {
+        label: 'Direct cable address',
+        help: 'Only for two devices joined by one network cable. Enter the other device\'s address. Everyone else leaves it empty: filling it in stops sync to all other screens.',
+    },
+    overlay: { label: 'Show sync numbers on the TV' },
+    enable_system_logging: { label: 'Write a detailed log' },
+    enable_deviation_log: { label: 'Record drift', help: 'Saves how far off this screen was, for tracking down sync problems.' },
+    sync_mode: {
+        label: 'Sync method',
+        help: 'Must be the same on every screen. Network clock is more exact but less proven.',
+        options: { udp: 'Standard', netclock: 'Network clock' },
+    },
+    video_offset: {
+        label: 'Screen delay (seconds)',
+        help: 'For a TV that shows its picture later or earlier than the rest. Plus delays this screen, minus hurries it.',
+    },
+    enable_latency_compensation: { label: 'Allow for network delay' },
+};
 
 const view = document.getElementById('view');
 const toastEl = document.getElementById('toast');
@@ -51,10 +123,13 @@ let gridKey = '';
 let detailKey = '';
 let formDirty = false;
 let toastTimer = null;
-let lastFetchAt = 0;
-let lastScanAt = 0;
+let connected = false;
+// What the last press of Play or Stop should lead to, until the show confirms it.
+let transportRequest = null;
 let mediaPickerDeviceId = null;
 let mediaPickerKey = '';
+// When the last state arrived, to count the film on from it.
+let stateReceivedAt = 0;
 
 const activeTabs = new Map();
 const configRequestedAt = new Map();
@@ -79,6 +154,7 @@ function esc(value) {
 
 function readRoute() {
     const hash = window.location.hash || '#/';
+    if (hash === '#/schedule') return { name: 'schedule' };
     const match = hash.match(/^#\/device\/(.+)$/);
     if (match) {
         return { name: 'device', id: decodeURIComponent(match[1]) };
@@ -103,16 +179,43 @@ function roleKey(role) {
     return ['leader', 'collaborator', 'bystander'].includes(value) ? value : 'bystander';
 }
 
+function isDrifting(device) {
+    return String(device.status || '').toLowerCase() === 'syncing'
+        && Math.abs(Number(device.sync_deviation) || 0) > IN_SYNC_SECONDS;
+}
+
 function statusKey(device) {
     if (!device.online) return 'offline';
+    if (isDrifting(device)) return 'drifting';
     const value = String(device.status || '').toLowerCase();
     const normalized = value === 'leader' ? 'leading' : value;
+    if (normalized === 'leading' && device.is_playing === false) return 'ready';
     return ['ready', 'leading', 'syncing'].includes(normalized) ? normalized : 'unknown';
 }
 
+/* Plain words for everyone. The numbers behind them show in Advanced. */
 function statusLabel(device) {
-    if (!device.online) return 'offline';
-    return String(device.status || 'unknown');
+    if (!device.online) return 'Check its power';
+    if (roleKey(device.role) === 'bystander') return 'Waiting to be set up';
+    if (device.is_playing === true) return 'Playing';
+    if (device.is_playing === false) return 'Stopped';
+    switch (statusKey(device)) {
+        case 'leading': return 'Keeps time';
+        case 'syncing': return 'In sync';
+        case 'drifting': return 'Catching up';
+        case 'ready': return 'Ready';
+        default: return 'Connected';
+    }
+}
+
+/* "00100_teaser_v1_rough_h264.mp4" reads as "00100 teaser v1 rough". */
+function filmTitle(file) {
+    if (!file) return 'No film chosen';
+    return videoLabel(file)
+        .replace(/\.[^.]+$/, '')
+        .replace(/(_pi[45])?_(h26[45]|hevc)$/i, '')
+        .replace(/_+/g, ' ')
+        .trim() || videoLabel(file);
 }
 
 function videoLabel(file) {
@@ -130,8 +233,7 @@ function mediaEntry(device, filename) {
     return candidates.find((item) => item.name === filename) || null;
 }
 
-function thumbnailUrl(device) {
-    const filename = device?.video_file;
+function thumbnailUrl(device, filename = device?.video_file) {
     if (!filename) return '';
     const entry = mediaEntry(device, filename);
     const version = entry?.mtime || entry?.size || '';
@@ -151,8 +253,8 @@ function fmtLatency(ms) {
 
 function fmtDeviation(value) {
     if (value == null || !Number.isFinite(Number(value))) return '—';
-    const number = Number(value);
-    return `${number > 0 ? '+' : ''}${number.toFixed(3)} s`;
+    const ms = Number(value) * 1000;
+    return `${ms > 0 ? '+' : ''}${ms.toFixed(1)} ms`;
 }
 
 function fmtRate(value) {
@@ -202,11 +304,10 @@ async function postJson(path, payload) {
 
 function toast(message, kind = 'info') {
     toastEl.textContent = message;
-    toastEl.className = `toast toast-${kind} show`;
+    toastEl.className = kind === 'error' ? 'toast toast-error' : 'toast';
+    toastEl.hidden = false;
     window.clearTimeout(toastTimer);
-    toastTimer = window.setTimeout(() => {
-        toastEl.classList.remove('show');
-    }, 4200);
+    toastTimer = window.setTimeout(() => { toastEl.hidden = true; }, kind === 'error' ? 9000 : 4200);
 }
 
 function isEditingConfig() {
@@ -255,7 +356,7 @@ async function refresh() {
         const response = await fetch('/api/state', { cache: 'no-store' });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         state = await response.json();
-        lastFetchAt = Date.now();
+        stateReceivedAt = performance.now();
         setConnection(true);
         autoRequestSnapshots();
         restoreActiveUploadsFromState();
@@ -280,11 +381,8 @@ async function refresh() {
 }
 
 function setConnection(ok) {
-    const el = document.getElementById('connection');
-    const text = document.getElementById('connectionText');
-    if (!el || !text) return;
-    el.className = `connection ${ok ? 'connection-live' : 'connection-down'}`;
-    text.textContent = ok ? 'Live' : 'Offline';
+    connected = ok;
+    if (!ok) renderTopbar();
 }
 
 /* ---------- Rendering: shell ---------- */
@@ -292,43 +390,142 @@ function setConnection(ok) {
 function render() {
     if (!state) return;
     route = readRoute();
+    document.body.dataset.route = route.name;
     renderTopbar();
+    renderDock();
     populateDatalists();
 
     if (route.name === 'device') {
         renderDetail();
+    } else if (route.name === 'schedule') {
+        Timeline.render();
     } else {
         renderGrid();
     }
     renderMediaSidebar();
 }
 
+function screens() {
+    return (state?.devices || []).filter((device) => !isLocal(device));
+}
+
+/* The screen that keeps time, or this computer when no leader is around. */
+function timekeeper() {
+    const leader = screens().find((device) => roleKey(device.role) === 'leader');
+    return leader || (state?.devices || []).find(isLocal) || null;
+}
+
 function renderTopbar() {
-    const nodes = (state.devices || []).filter((device) => !isLocal(device));
-    const online = nodes.filter((device) => device.online).length;
-    const pill = document.getElementById('clusterPill');
     const text = document.getElementById('clusterText');
-    const meta = document.getElementById('clusterMeta');
+    const dot = document.querySelector('#clusterPill .dot');
+    if (!text || !dot) return;
 
-    if (pill && text) {
-        const dot = pill.querySelector('.dot');
-        if (dot) {
-            dot.className = `dot ${state.is_playing ? (state.is_master ? 'dot-syncing' : 'dot-leading') : 'dot-ready'}`;
-        }
-        text.textContent = `${state.status || 'Unknown'} · ${online}/${nodes.length} online`;
+    const all = screens();
+    const online = all.filter((device) => device.online).length;
+    const noun = all.length === 1 ? 'screen' : 'screens';
+    let label = 'Looking for screens';
+    let key = 'ready';
+    if (!connected) {
+        label = 'Lost contact with kSync. Retrying';
+        key = 'offline';
+    } else if (all.length) {
+        label = online === all.length ? `${online} ${noun} online` : `${online} of ${all.length} ${noun} online`;
+        key = online === all.length ? 'syncing' : 'offline';
     }
+    // This is a live region: only touch it when the words change.
+    if (text.textContent !== label) text.textContent = label;
+    dot.className = `dot dot-${key}`;
+}
 
-    if (meta) {
-        const video = state.current_video ? videoLabel(state.current_video) : 'No video loaded';
-        const latency = state.latency?.avg_rtt_ms != null ? ` · RTT ${state.latency.avg_rtt_ms} ms` : '';
-        meta.textContent = `${video} · ${fmtClock(state.video_pos)}${latency}`;
+/* true or false when the show says so, null when its device runs a version of
+   kSync that does not report it. */
+function showIsPlaying() {
+    const source = timekeeper();
+    if (!source) return false;
+    if (isLocal(source)) return Boolean(state.is_playing);
+    return typeof source.is_playing === 'boolean' ? source.is_playing : null;
+}
+
+function filmLength(device) {
+    return Number(device?.duration) || Number(mediaEntry(device, device?.video_file)?.duration) || 0;
+}
+
+/* Seconds into the film right now, counted on from the last report. null when
+   nothing plays, or when the show does not say where it is. */
+function livePosition() {
+    const source = timekeeper();
+    const length = filmLength(source);
+    if (!connected || !length || showIsPlaying() !== true) return null;
+    const reported = isLocal(source) ? state.video_pos : source.position;
+    if (typeof reported !== 'number') return null;
+    return (reported + (performance.now() - stateReceivedAt) / 1000) % length;
+}
+
+function settleTransportRequest() {
+    if (!transportRequest) return;
+    const playing = showIsPlaying();
+    if (playing === null || playing === transportRequest.playing) {
+        transportRequest = null;
+    } else if (Date.now() > transportRequest.deadline) {
+        toast(transportRequest.playing
+            ? 'The film did not start. Turn on Advanced and look in the Logs tab of the screen that keeps time.'
+            : 'The film did not stop. Check that the screen is still on the network.', 'error');
+        transportRequest = null;
     }
+}
 
-    const footer = document.getElementById('footerMeta');
-    if (footer) {
-        footer.textContent = lastFetchAt
-            ? `State updated ${fmtTime(lastFetchAt / 1000)} · polling every ${REFRESH_MS / 1000}s`
-            : 'Waiting for state…';
+function renderDock() {
+    const dock = document.getElementById('dock');
+    if (!dock) return;
+    dock.hidden = route.name !== 'grid';
+
+    const source = timekeeper();
+    const file = source?.video_file || '';
+    const duration = filmLength(source);
+    const advanced = document.documentElement.dataset.mode === 'advanced';
+    const ready = connected && screens().some((device) => device.online);
+
+    document.getElementById('dockFilm').textContent = filmTitle(file);
+    document.getElementById('dockMeta').textContent = [
+        duration ? fmtClock(duration) : '',
+        advanced ? videoLabel(file) : '',
+    ].filter(Boolean).join('  ');
+    settleTransportRequest();
+    // One button when the show tells us what it is doing, both when it cannot.
+    const playing = transportRequest ? transportRequest.playing : showIsPlaying();
+    const play = dock.querySelector('.dock-play');
+    const stop = dock.querySelector('.dock-stop');
+    const focused = document.activeElement === play || document.activeElement === stop;
+    play.disabled = !ready || !file;
+    stop.disabled = !ready;
+    play.hidden = playing === true;
+    stop.hidden = playing === false;
+    if (focused) (play.hidden ? stop : play).focus();
+
+    paintDock();
+    Look.setFilm(thumbnailUrl(source));
+}
+
+/* The line stays empty rather than showing a guess. */
+function paintDock() {
+    const position = livePosition();
+    document.getElementById('dockProgress').style.width = position === null
+        ? '0' : `${position / filmLength(timekeeper()) * 100}%`;
+}
+
+async function sendTransport(playing) {
+    try {
+        await postJson(playing ? '/api/play' : '/api/stop', {});
+        // The button and the tiles change by themselves. Say it only when an
+        // older device leaves them unchanged.
+        if (showIsPlaying() === null) toast(playing ? 'Play sent to every screen.' : 'Stop sent to every screen.', 'ok');
+        transportRequest = { playing, deadline: Date.now() + 15000 };
+        renderDock();
+        // Ask the show what it did instead of waiting for its next report.
+        window.setTimeout(() => postJson('/api/discover', {}).catch(() => {}), 1200);
+        window.setTimeout(refresh, 400);
+    } catch (error) {
+        toast(`That did not reach kSync: ${error.message}`, 'error');
     }
 }
 
@@ -365,11 +562,6 @@ function renderGrid() {
             return String(a.label || a.device_id).localeCompare(String(b.label || b.device_id));
         });
 
-    const onlineCount = nodes.filter((device) => device.online).length;
-    const summary = nodes.length
-        ? `${onlineCount} of ${nodes.length} online · controller broadcast every 10s`
-        : 'Looking for kSync nodes on the local network.';
-
     const key = JSON.stringify(nodes.map((device) => [
         device.device_id,
         device.label,
@@ -382,36 +574,21 @@ function renderGrid() {
         device.video_driver,
         device.is_optimized,
     ]));
+    const hasLeader = nodes.some((device) => roleKey(device.role) === 'leader');
 
     if (key !== gridKey || !view.querySelector('[data-view="grid"]')) {
         gridKey = key;
         const controller = (state.devices || []).find(isLocal);
         view.innerHTML = `
             <section class="page" data-view="grid">
-                <div class="page-head">
-                    <div>
-                        <p class="eyebrow">Network</p>
-                        <h1 class="page-title">Devices</h1>
-                        <p class="page-sub" id="deviceSummary">${esc(summary)}</p>
-                    </div>
-                    <div class="page-actions">
-                        <span class="scan-note" id="scanNote">${lastScanAt ? `Scan requested ${fmtTime(lastScanAt / 1000)}` : 'Auto-scanning'}</span>
-                    </div>
+                <h1 class="sr-only">Screens</h1>
+                ${nodes.length ? '' : emptyGridHtml()}
+                <div class="device-grid" id="deviceGrid">
+                    ${nodes.map((device) => deviceCardHtml(device)).join('')}
+                    ${controller ? deviceCardHtml(controller, true, hasLeader) : ''}
                 </div>
-                ${nodes.length
-                    ? `<div class="device-grid" id="deviceGrid">${nodes.map((device) => deviceCardHtml(device)).join('')}</div>`
-                    : emptyGridHtml()}
-                ${controller ? `
-                    <p class="section-label">This controller</p>
-                    <div class="device-grid">${deviceCardHtml(controller, true)}</div>
-                ` : ''}
             </section>
         `;
-    } else {
-        const summaryEl = document.getElementById('deviceSummary');
-        if (summaryEl) summaryEl.textContent = summary;
-        const scanEl = document.getElementById('scanNote');
-        if (scanEl) scanEl.textContent = lastScanAt ? `Scan requested ${fmtTime(lastScanAt / 1000)}` : 'Auto-scanning';
     }
 
     document.querySelectorAll('[data-card-id]').forEach((card) => {
@@ -423,72 +600,64 @@ function renderGrid() {
 function emptyGridHtml() {
     return `
         <div class="empty">
-            <div class="empty-title">No kSync devices yet</div>
+            <div class="empty-title">Looking for screens</div>
             <p class="empty-text">
-                This is normal for the first few seconds. Make sure this computer is on the
-                same network as the devices (wired, or WiFi without client isolation).
-                The controller broadcasts a discovery packet every 10 seconds.
+                Plug in a kSync box on the same network as this computer and its
+                screen appears here within about 10 seconds. Guest WiFi often keeps
+                devices apart, so use a cable or the main network.
             </p>
-            <button class="btn" type="button" data-action="scan">Scan now</button>
+            <button class="btn" type="button" data-action="scan">Look again</button>
         </div>
     `;
 }
 
-function deviceCardHtml(device, isController = false) {
-    const role = roleKey(device.role);
+/* Values that change on every poll; updateCardLive refreshes these in place. */
+function liveFacts(device) {
+    return {
+        drift: roleKey(device.role) === 'collaborator' ? fmtDeviation(device.sync_deviation) : '—',
+        latency: fmtLatency(device.latency_ms),
+        seen: device.online ? 'now' : fmtTime(device.last_seen || 0),
+        sync: device.config?.values?.sync_mode || '—',
+    };
+}
+
+function deviceCardHtml(device, isController = false, hasLeader = true) {
+    const name = esc(device.label || device.device_id);
+    const id = esc(device.device_id);
+    const live = liveFacts(device);
     const facts = [
-        ['IP', esc(device.ip || 'unknown'), 'ip'],
-        ['Model', esc(device.pi_model || '—'), 'model'],
-        ['Latency', esc(fmtLatency(device.latency_ms)), 'latency'],
+        ['Role', esc(isController ? 'controller' : roleKey(device.role))],
+        ['Address', esc(device.ip || 'unknown')],
+        ['Drift', esc(live.drift), 'drift'],
+        ['Latency', esc(live.latency), 'latency'],
+        ['Sync method', esc(live.sync), 'sync'],
+        ['Last seen', esc(live.seen), 'seen'],
+        ['Hardware', esc(device.pi_model || '—')],
+        ['Player', esc(`${device.video_driver || '—'}${device.is_optimized ? ', HEVC' : ''}`)],
+        ['File', esc(videoLabel(device.video_file))],
     ];
 
-    if (isController) {
-        facts.push(['Scope', 'This app', 'scope']);
-    } else if (device.online && role === 'collaborator') {
-        facts.push(['Deviation', esc(fmtDeviation(device.sync_deviation)), 'deviation']);
-    } else if (!device.online && device.last_seen) {
-        facts.push(['Last seen', esc(fmtTime(device.last_seen)), 'lastseen']);
-    } else {
-        facts.push(['Sync mode', esc(device.config?.values?.sync_mode || '—'), 'mode']);
-    }
-
+    // This computer matters to everyone only while it is the one keeping time.
     return `
-        <article class="device-card ${device.online ? '' : 'is-offline'} ${isController ? 'is-controller' : ''}"
-                 data-card-id="${esc(device.device_id)}">
+        <article class="device-card ${isController && hasLeader ? 'adv' : ''}" data-card-id="${id}">
             <button class="card-select" type="button" data-action="select-media"
-                    data-device="${esc(device.device_id)}"
-                    aria-label="Choose media for ${esc(device.label || device.device_id)}"></button>
+                    data-device="${id}" aria-label="Choose a film for ${name}"></button>
             ${renderThumbnail(device)}
-            <div class="device-card-top">
-                <span class="role-badge role-${role}">${isController ? 'controller' : role}</span>
-                <span class="state"><span class="dot dot-${statusKey(device)}"></span>${esc(statusLabel(device))}</span>
+            <div class="card-body">
+                <h2 class="device-name">${name}</h2>
+                <div class="card-status">
+                    <span class="dot" data-card-dot aria-hidden="true"></span>
+                    <span data-card-status></span>
+                </div>
+                <a class="card-settings" href="${hrefFor(device.device_id)}" aria-label="Settings for ${name}">
+                    <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 6h7M15 6h2M3 14h2M10 14h7"/><circle cx="12.5" cy="6" r="2.2"/><circle cx="7.5" cy="14" r="2.2"/></svg>
+                </a>
             </div>
-            <div>
-                <div class="device-name">${esc(device.label || device.device_id)}</div>
-                <div class="device-key">${esc(device.device_id)}</div>
-            </div>
-            <div class="card-facts">
-                ${facts.map(([label, value, live]) => `
-                    <div class="fact">
-                        <span class="fact-label">${label}</span>
-                        <span class="fact-value" data-fact="${live}">${value}</span>
-                    </div>
+            <dl class="card-facts adv">
+                ${facts.map(([label, value, key]) => `
+                    <dt>${label}</dt><dd ${key ? `data-fact="${key}"` : ''} title="${value}">${value}</dd>
                 `).join('')}
-            </div>
-            <div class="card-media">
-                <span class="driver-badge ${device.video_driver === 'mock' ? 'is-warn' : ''}">
-                    ${esc(device.video_driver || 'no driver')}
-                </span>
-                <span class="video-name" title="${esc(device.video_file || '')}">${esc(videoLabel(device.video_file))}</span>
-            </div>
-            <div class="card-foot">
-                <span>${device.video_file
-                    ? (device.is_optimized ? '<span class="optimized-badge">HEVC</span>' : 'Non-HEVC')
-                    : 'Idle'}</span>
-                <span class="card-hint">Choose media</span>
-                <a class="card-settings" href="${hrefFor(device.device_id)}"
-                   aria-label="Settings for ${esc(device.label || device.device_id)}">Settings →</a>
-            </div>
+            </dl>
         </article>
     `;
 }
@@ -500,30 +669,24 @@ function renderThumbnail(device) {
         <div class="card-thumb ${empty}">
             ${url ? `<img src="${esc(url)}" alt="" loading="lazy"
                  onerror="this.parentElement.classList.add('is-empty'); this.remove();">` : ''}
-            <span class="thumb-fallback">${device.video_file ? 'Preview unavailable' : 'No media'}</span>
+            <span class="thumb-fallback">${device.video_file ? 'No preview: this computer has no copy of the film' : 'No film yet'}</span>
         </div>
     `;
 }
 
 function updateCardLive(card, device) {
     card.classList.toggle('is-offline', !device.online);
+    card.classList.toggle('is-open', mediaPickerDeviceId === device.device_id);
 
-    const stateEl = card.querySelector('.state');
-    if (stateEl) {
-        stateEl.innerHTML = `<span class="dot dot-${statusKey(device)}"></span>${esc(statusLabel(device))}`;
-    }
+    card.querySelector('[data-card-dot]').className = `dot dot-${statusKey(device)}`;
+    card.querySelector('[data-card-status]').textContent = statusLabel(device);
 
-    const latency = card.querySelector('[data-fact="latency"]');
-    if (latency) latency.textContent = fmtLatency(device.latency_ms);
-
-    const deviation = card.querySelector('[data-fact="deviation"]');
-    if (deviation) deviation.textContent = fmtDeviation(device.sync_deviation);
-
-    const lastSeen = card.querySelector('[data-fact="lastseen"]');
-    if (lastSeen) lastSeen.textContent = fmtTime(device.last_seen || 0);
-
-    const mode = card.querySelector('[data-fact="mode"]');
-    if (mode) mode.textContent = device.config?.values?.sync_mode || '—';
+    Object.entries(liveFacts(device)).forEach(([key, value]) => {
+        const el = card.querySelector(`[data-fact="${key}"]`);
+        if (!el || el.textContent === value) return;
+        el.textContent = value;
+        el.title = value;
+    });
 }
 
 /* ---------- Rendering: detail ---------- */
@@ -532,7 +695,7 @@ function renderDetail() {
     const device = deviceById(route.id);
 
     if (!device) {
-        document.title = 'Device not found · kSync';
+        document.title = 'Device not found - kSync';
         view.innerHTML = `
             <div class="empty" style="margin-top: 56px;">
                 <div class="empty-title">Device not found</div>
@@ -546,8 +709,8 @@ function renderDetail() {
         return;
     }
 
-    document.title = `${device.label || device.device_id} · kSync`;
-    const tab = activeTabs.get(device.device_id) || 'config';
+    document.title = `${device.label || device.device_id} - kSync`;
+    const tab = activeTab(device.device_id);
     const mediaSignature = (isLocal(device) ? (state.leader_media || []) : (device.media || []))
         .map((item) => `${item.name}:${item.size}`)
         .join(',');
@@ -573,25 +736,24 @@ function renderDetail() {
 
     view.innerHTML = `
         <section class="detail" data-detail-id="${esc(device.device_id)}">
-            <a class="back" href="#/">← All devices</a>
+            <a class="back" href="#/">← All screens</a>
             <div class="detail-head">
                 <div>
-                    <div class="device-card-top" style="justify-content: flex-start; gap: 10px;">
-                        <span class="role-badge role-${role}">${isLocal(device) ? 'controller' : role}</span>
-                        <span class="state" data-live="header-state">
-                            <span class="dot dot-${statusKey(device)}"></span>${esc(statusLabel(device))}
-                        </span>
-                    </div>
+                    <span class="state" data-live="header-state">
+                        <span class="dot dot-${statusKey(device)}"></span>${esc(statusLabel(device))}
+                    </span>
                     <h1 class="detail-title">${esc(device.label || device.device_id)}</h1>
-                    <p class="detail-sub">
-                        ${esc(device.device_id)} · ${esc(device.ip || 'unknown')}
-                        ${device.pi_model ? ` · ${esc(device.pi_model)}` : ''}
+                    <p class="detail-sub adv">
+                        <span>${isLocal(device) ? 'controller' : role}</span>
+                        ${device.label && device.label !== device.device_id ? `<span>${esc(device.device_id)}</span>` : ''}
+                        <span>${esc(device.ip || 'address unknown')}</span>
+                        ${device.pi_model ? `<span>${esc(device.pi_model)}</span>` : ''}
                     </p>
                 </div>
                 <div class="detail-actions">
-                    <a class="btn btn-ghost" href="/classic">Classic controls</a>
-                    <button class="btn" type="button" data-action="config-refresh" data-device="${esc(device.device_id)}">Refresh config</button>
-                    <button class="btn" type="button" data-action="media-refresh" data-device="${esc(device.device_id)}">Refresh media</button>
+                    <a class="btn btn-ghost adv" href="/classic">Classic controls</a>
+                    <button class="btn adv" type="button" data-action="config-refresh" data-device="${esc(device.device_id)}">Refresh config</button>
+                    <button class="btn adv" type="button" data-action="media-refresh" data-device="${esc(device.device_id)}">Refresh media</button>
                 </div>
             </div>
 
@@ -604,19 +766,18 @@ function renderDetail() {
             `}
 
             ${renderStats(device)}
-            ${renderUpload(device)}
 
             <nav class="tabs" role="tablist" aria-label="Device sections">
-                ${tabButton('config', 'Configuration', tab)}
-                ${tabButton('media', 'Media', tab)}
+                ${tabButton('config', 'Settings', tab)}
+                ${tabButton('media', 'Films', tab)}
+                ${tabButton('advanced', 'Advanced', tab)}
                 ${tabButton('logs', 'Logs', tab)}
             </nav>
 
-            <section class="panel" data-panel="config" ${tab === 'config' ? '' : 'hidden'} role="tabpanel">
-                ${renderConfig(device)}
-            </section>
+            ${renderConfig(device, tab)}
             <section class="panel" data-panel="media" ${tab === 'media' ? '' : 'hidden'} role="tabpanel">
                 ${renderMedia(device)}
+                ${renderUpload(device)}
             </section>
             <section class="panel" data-panel="logs" ${tab === 'logs' ? '' : 'hidden'} role="tabpanel">
                 ${renderLogs(device)}
@@ -630,7 +791,7 @@ function renderDetail() {
 function tabButton(tab, label, activeTab) {
     const active = tab === activeTab;
     return `
-        <button class="tab ${active ? 'active' : ''}" type="button" role="tab"
+        <button class="tab ${active ? 'active' : ''} ${ADVANCED_TABS.has(tab) ? 'adv' : ''}" type="button" role="tab"
                 data-tab="${tab}" aria-selected="${active ? 'true' : 'false'}">${label}</button>
     `;
 }
@@ -657,14 +818,9 @@ function renderStats(device) {
     }
 
     return `
-        <div class="stat-grid">
-            ${tiles.map(([label, value]) => `
-                <div class="stat-tile">
-                    <span class="stat-label">${label}</span>
-                    <span class="stat-value">${value}</span>
-                </div>
-            `).join('')}
-        </div>
+        <dl class="stats adv">
+            ${tiles.map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}
+        </dl>
     `;
 }
 
@@ -692,20 +848,17 @@ function updateDetailLive(device) {
 function renderUpload(device) {
     const isController = isLocal(device);
     const subtitle = isController
-        ? 'Add a video to this controller’s media folder. It can then be used for the cluster.'
-        : `Upload a video to ${device.label || device.device_id}. The controller converts it to ${targetCodecLabel(device)} and transfers it.`;
+        ? 'Kept on this computer, ready to send to any screen.'
+        : `Prepared here, then sent to ${device.label || device.device_id}.`;
 
     return `
         <section class="upload-panel" data-upload-panel="${esc(device.device_id)}">
             <div class="upload-head">
-                <div>
-                    <p class="eyebrow">Add media</p>
-                    <h2 class="upload-title">Upload a video</h2>
-                    <p class="upload-sub">${esc(subtitle)}</p>
-                </div>
-                <span class="upload-codec">
-                    ${isController ? 'Controller source' : `${esc(targetCodecLabel(device))} target`}
-                </span>
+                <h2 class="upload-title">Add a film</h2>
+                <p class="upload-sub">
+                    ${esc(subtitle)}
+                    <span class="adv">${isController ? 'It is not converted.' : `It is converted to ${esc(targetCodecLabel(device))}.`}</span>
+                </p>
             </div>
             <div data-upload-body>${uploadBodyHtml(device, uploadJobs.get(device.device_id))}</div>
         </section>
@@ -730,14 +883,11 @@ function uploadBodyHtml(device, job) {
                        ${disabled ? 'disabled' : ''}>
                 <span class="upload-icon" aria-hidden="true">↑</span>
                 <span class="upload-zone-text">
-                    <strong>${disabled ? 'Device is offline' : 'Drop a video here'}</strong>
+                    <strong>${disabled ? 'This screen is not answering' : 'Drop a film here'}</strong>
                     <span>${disabled
-                        ? 'Uploads become available when it reconnects.'
-                        : 'or click to choose a file'}</span>
+                        ? 'You can add films once it is back.'
+                        : 'or choose a file'}</span>
                 </span>
-                <span class="upload-hint">${isLocal(device)
-                    ? 'Stored on this controller'
-                    : `Converted to ${esc(targetCodecLabel(device))} and sent to the device`}</span>
             </label>
         `;
     }
@@ -765,7 +915,7 @@ function uploadBodyHtml(device, job) {
     if (job.status === 'complete') {
         const filename = job.outputFilename || job.filename;
         return `
-            <div class="upload-result is-ok">
+            <div class="upload-result">
                 <div class="upload-result-text">
                     <strong>Upload complete</strong>
                     <span>${esc(filename)} is ready on
@@ -787,7 +937,7 @@ function uploadBodyHtml(device, job) {
     }
 
     return `
-        <div class="upload-result is-error">
+        <div class="upload-result">
             <div class="upload-result-text">
                 <strong>Upload failed</strong>
                 <span>${esc(job.error || 'The upload could not be completed.')}</span>
@@ -1093,115 +1243,158 @@ function resetUpload(deviceId) {
 
 /* ---------- Rendering: config ---------- */
 
-function renderConfig(device) {
+function renderConfig(device, tab) {
     const config = device.config;
 
     if (!config) {
         return `
-            <div class="pending">
-                Requesting configuration from <strong>${esc(device.device_id)}</strong>…
-                ${device.online ? '' : ' The device is offline, so this may time out.'}
-                <br>
-                <button class="btn" type="button" data-action="config-refresh" data-device="${esc(device.device_id)}">
-                    Request again
-                </button>
-            </div>
+            <section class="panel" data-panel="config" ${tab === 'config' ? '' : 'hidden'} role="tabpanel">
+                <div class="pending">
+                    Asking <strong>${esc(device.device_id)}</strong> for its settings.
+                    ${device.online ? '' : ' It is not answering right now.'}
+                    <br>
+                    <button class="btn" type="button" data-action="config-refresh" data-device="${esc(device.device_id)}">
+                        Ask again
+                    </button>
+                </div>
+            </section>
         `;
     }
 
     const values = config.values || {};
-    const fields = config.fields || [];
-    const standard = [];
-    const advanced = [];
-
-    fields.forEach((field) => {
-        const html = renderField(field, values[field.key]);
-        if (ADVANCED_KEYS.has(field.key)) advanced.push(html);
-        else standard.push(html);
+    const fields = new Map((config.fields || []).map((field) => [field.key, field]));
+    const known = new Set(Object.values(SETTINGS_TABS).flat().flatMap((group) => group.keys || []));
+    const other = [...fields.keys()].filter((key) => !known.has(key));
+    const panels = Object.entries(SETTINGS_TABS).map(([name, groups]) => {
+        const all = name === 'advanced' && other.length ? [...groups, { title: 'Other', keys: other }] : groups;
+        return `
+            <section class="panel" data-panel="${name}" ${tab === name ? '' : 'hidden'} role="tabpanel">
+                ${all.map((group) => renderSettingsGroup(group, fields, values, device)).join('')}
+            </section>
+        `;
     });
 
+    // One form around both tabs, so one Save keeps the edits made in either.
+    // Its own validation is off: a browser cannot point at a field on a hidden tab.
     return `
-        <div class="config-note">
-            <span>
-                Saving restarts collaborator nodes.
-                <strong>Role, ID, video, sync mode and network changes</strong>
-                restart or disconnect the device.
-            </span>
-            <code>${esc(config.config_path || '')}</code>
-        </div>
-        <form class="config-form" data-device="${esc(device.device_id)}" data-role="${esc(config.role || device.role)}" autocomplete="off">
-            <div class="form-grid">${standard.join('')}</div>
-            ${advanced.length ? `
-                <details class="advanced">
-                    <summary>Advanced settings (${advanced.length})</summary>
-                    <div class="form-grid">${advanced.join('')}</div>
-                </details>
-            ` : ''}
+        <form class="config-form" data-device="${esc(device.device_id)}" data-role="${esc(config.role || device.role)}"
+              autocomplete="off" novalidate ${tab in SETTINGS_TABS ? '' : 'hidden'}>
+            ${panels.join('')}
+            <p class="form-path adv">Saved in <code>${esc(config.config_path || 'ksync.ini')}</code> on this device.</p>
+            ${renderMessage(shouldShowMessage(device) ? device.message : null)}
             <div class="form-actions">
                 <button class="btn btn-primary" type="submit">Save changes</button>
-                <button class="btn btn-danger" type="button" data-action="config-defaults" data-device="${esc(device.device_id)}">
+                <p class="form-note">${isLocal(device)
+                    ? 'Changes apply right away.'
+                    : 'The film stops for a few seconds while kSync restarts itself with the new settings.'}</p>
+                <button class="btn btn-danger adv" type="button" data-action="config-defaults" data-device="${esc(device.device_id)}">
                     Reset to defaults
                 </button>
-                <span class="spacer"></span>
-                <span class="form-note" style="margin: 0;">${device.online ? 'Device online' : 'Device offline'}</span>
             </div>
-            ${renderMessage(shouldShowMessage(device) ? device.message : null)}
-            <p class="form-note">
-                Changes are written to the device's <code>ksync.ini</code>.
-                Fleet update and cluster transport remain in the
-                <a href="/classic" style="text-decoration: underline;">classic UI</a> for now.
-            </p>
         </form>
     `;
 }
 
+function renderSettingsGroup(group, fields, values, device) {
+    const body = group.cues
+        ? renderCueOutputs(device)
+        : group.keys.filter((key) => fields.has(key)).map((key) => renderField(fields.get(key), values[key])).join('');
+    if (!body) return '';
+    return `
+        <div class="settings-group">
+            <div class="settings-head">
+                <h2>${esc(group.title)}</h2>
+                ${group.note ? `<p>${esc(group.note)}</p>` : ''}
+            </div>
+            <div class="${group.cues ? 'cue-outputs' : 'form-grid'}">${body}</div>
+        </div>
+    `;
+}
+
+/* Cue outputs have no switches: the timeline and what is plugged in decide. So
+   this reports, and links to the place where cues are made. */
+function renderCueOutputs(device) {
+    if (isLocal(device) || roleKey(device.role) !== 'leader') return '';
+    const outputs = device.config?.cue_outputs;
+    const count = (number) => `${number} ${number === 1 ? 'cue' : 'cues'}`;
+    let rows;
+    if (!outputs) {
+        rows = [['OSC and MIDI', 'Automatic once this screen is updated. Until then they are switched on under Advanced, Files.']];
+    } else {
+        const { osc, midi } = outputs;
+        let oscText = 'No cues yet.';
+        if (!osc.available) oscText = 'Cannot be sent: the OSC software is missing on this device.';
+        else if (osc.cues) oscText = `${count(osc.cues)}, sent over the network as the film plays.`;
+        let midiText = midi.device ? 'Box plugged in. No cues yet.' : 'No cues yet, and no box plugged in.';
+        if (midi.cues) {
+            midiText = midi.device
+                ? `${count(midi.cues)}, sent to the plugged-in box as the film plays.`
+                : `${count(midi.cues)} waiting. Plug in the MIDI box, then press Stop and Play.`;
+        }
+        rows = [['OSC', oscText], ['MIDI', midiText]];
+    }
+    return `
+        <dl>${rows.map(([name, text]) => `<dt>${esc(name)}</dt><dd>${esc(text)}</dd>`).join('')}</dl>
+        <a class="btn" href="#/schedule">Edit timeline</a>
+    `;
+}
+
 function renderField(field, value) {
-    const fieldId = `field-${field.key}`;
-    const hint = field.tooltip
-        ? `<span class="hint" tabindex="0" aria-label="${esc(field.label)} help">?<span class="hint-bubble">${esc(field.tooltip)}</span></span>`
-        : '';
+    const id = esc(`field-${field.key}`);
+    const key = esc(field.key);
+    const words = SETTING_WORDS[field.key];
+    const label = esc(words?.label || field.label);
+    const help = words ? words.help : field.tooltip;
+    const helpId = help ? `${id}-help` : '';
+    const describedBy = help ? `aria-describedby="${helpId}"` : '';
+    const helpHtml = help ? `<p class="field-help" id="${helpId}">${esc(help)}</p>` : '';
     const safeValue = value ?? '';
 
     if (field.type === 'bool') {
         return `
             <div class="field bool-field">
-                <label class="field-label" for="${esc(fieldId)}">
-                    <input id="${esc(fieldId)}" data-key="${esc(field.key)}" type="checkbox" ${safeValue ? 'checked' : ''}>
-                    <span>${esc(field.label)}${hint}</span>
+                <label class="field-label" for="${id}">
+                    <input id="${id}" data-key="${key}" type="checkbox" ${safeValue ? 'checked' : ''} ${describedBy}>
+                    <span>${label}</span>
                 </label>
+                ${helpHtml}
             </div>
         `;
     }
 
+    let control;
     if (field.type === 'choice') {
         const options = (field.options || []).map((option) => `
-            <option value="${esc(option)}" ${option === safeValue ? 'selected' : ''}>${esc(option)}</option>
+            <option value="${esc(option)}" ${option === safeValue ? 'selected' : ''}>${esc(words?.options?.[option] || option)}</option>
         `).join('');
-        return `
-            <div class="field">
-                <label class="field-label" for="${esc(fieldId)}">${esc(field.label)}${hint}</label>
-                <select id="${esc(fieldId)}" data-key="${esc(field.key)}">${options}</select>
-            </div>
-        `;
+        control = `<select id="${id}" data-key="${key}" ${describedBy}>${options}</select>`;
+    } else {
+        const number = field.type === 'int' || field.type === 'float';
+        const type = SECRET_KEYS.has(field.key) ? 'password' : (number ? 'number' : 'text');
+        const list = { video_file: 'videoOptions', schedule_file: 'scheduleOptions' }[field.key];
+        const limits = number ? [
+            `step="${field.step ?? (field.type === 'int' ? 1 : 'any')}"`,
+            field.min != null ? `min="${field.min}"` : '',
+            field.max != null ? `max="${field.max}"` : '',
+        ].join(' ') : '';
+        control = `<input id="${id}" data-key="${key}" type="${type}" value="${esc(safeValue)}" ${limits}
+                          ${type === 'password' ? 'autocomplete="new-password"' : ''}
+                          ${list ? `list="${list}"` : ''} ${describedBy}>`;
     }
-
-    const type = field.type === 'int' || field.type === 'float' ? 'number' : 'text';
-    const step = field.step != null
-        ? `step="${field.step}"`
-        : (field.type === 'int' ? 'step="1"' : (field.type === 'float' ? 'step="any"' : ''));
-    const min = field.min != null ? `min="${field.min}"` : '';
-    const max = field.max != null ? `max="${field.max}"` : '';
-    let list = '';
-    if (field.key === 'video_file') list = 'list="videoOptions"';
-    else if (field.key === 'schedule_file') list = 'list="scheduleOptions"';
 
     return `
         <div class="field">
-            <label class="field-label" for="${esc(fieldId)}">${esc(field.label)}${hint}</label>
-            <input id="${esc(fieldId)}" data-key="${esc(field.key)}" type="${type}"
-                   value="${esc(safeValue)}" ${step} ${min} ${max} ${list}>
+            <label class="field-label" for="${id}">${label}</label>
+            ${control}
+            ${helpHtml}
         </div>
     `;
+}
+
+/* How a value reads in a question to the visitor. Never prints a password. */
+function settingInWords(key, value) {
+    const text = SETTING_WORDS[key]?.options?.[value] || fmtValue(value);
+    return SECRET_KEYS.has(key) ? 'new password' : text;
 }
 
 function shouldShowMessage(device) {
@@ -1214,7 +1407,7 @@ function shouldShowMessage(device) {
 
 function renderMessage(message) {
     if (!message) return '';
-    const when = message.updated_at ? ` · ${fmtTime(message.updated_at)}` : '';
+    const when = message.updated_at ? ` (${fmtTime(message.updated_at)})` : '';
     if (message.error) {
         return `<div class="msg msg-error">${esc(message.error)}${esc(when)}</div>`;
     }
@@ -1222,7 +1415,7 @@ function renderMessage(message) {
         return `<div class="msg msg-error">Device reported an error${esc(when)}.</div>`;
     }
     if (message.requires_restart) {
-        return `<div class="msg msg-ok">Saved. Restart required${esc(when)}.</div>`;
+        return `<div class="msg msg-ok">Saved${esc(when)}. kSync is restarting on this screen.</div>`;
     }
     return `<div class="msg msg-ok">Saved${esc(when)}.</div>`;
 }
@@ -1242,15 +1435,22 @@ function readFormValues(form) {
 }
 
 async function saveConfig(form) {
+    const invalid = form.querySelector('[data-key]:invalid');
+    if (invalid) {
+        switchTab(invalid.closest('[data-panel]').dataset.panel);
+        invalid.reportValidity();
+        return;
+    }
+
     const deviceId = form.dataset.device;
     const role = form.dataset.role;
     const device = deviceById(deviceId);
-    const updates = readFormValues(form);
+    const entered = readFormValues(form);
     const base = device?.config?.values || {};
 
-    const changed = Object.keys(updates).filter((key) => {
+    const changed = Object.keys(entered).filter((key) => {
         const before = base[key];
-        const after = updates[key];
+        const after = entered[key];
         if (typeof after === 'boolean' || typeof before === 'boolean') {
             return Boolean(before) !== Boolean(after);
         }
@@ -1262,16 +1462,19 @@ async function saveConfig(form) {
         return;
     }
 
-    const critical = changed.filter((key) => CRITICAL_KEYS.has(key));
-    let prompt = `Save ${changed.length} change${changed.length === 1 ? '' : 's'} to ${deviceId}?`;
-    if (critical.length) {
-        const details = critical
-            .map((key) => `  • ${key}: ${fmtValue(base[key])} → ${fmtValue(updates[key])}`)
-            .join('\n');
-        prompt = `This will restart or reconfigure ${deviceId}:\n\n${details}\n\n${prompt}`;
-    }
+    const updates = Object.fromEntries(changed.map((key) => [key, entered[key]]));
+    const fields = device?.config?.fields || [];
+    const details = changed.map((key) => {
+        const label = SETTING_WORDS[key]?.label || fields.find((field) => field.key === key)?.label || key;
+        return SECRET_KEYS.has(key)
+            ? `  ${label}: ${settingInWords(key, updates[key])}`
+            : `  ${label}: ${settingInWords(key, base[key])} → ${settingInWords(key, updates[key])}`;
+    }).join('\n');
+    const warning = changed.some((key) => CRITICAL_KEYS.has(key))
+        ? '\n\nThis can change how the screen joins the show or the network.'
+        : '';
 
-    if (!window.confirm(prompt)) return;
+    if (!window.confirm(`Save to ${deviceId}?\n\n${details}${warning}`)) return;
 
     const submit = form.querySelector('button[type="submit"]');
     if (submit) {
@@ -1325,6 +1528,7 @@ function openMediaPicker(deviceId) {
     mediaPickerDeviceId = deviceId;
     mediaPickerKey = '';
     renderMediaSidebar();
+    markOpenCard();
     if (!isLocal(device) && device.online) requestMedia(deviceId, true);
 }
 
@@ -1333,6 +1537,13 @@ function closeMediaPicker() {
     mediaPickerKey = '';
     view.querySelector('#mediaSidebar')?.remove();
     view.classList.remove('has-media-sidebar');
+    markOpenCard();
+}
+
+function markOpenCard() {
+    document.querySelectorAll('[data-card-id]').forEach((card) => {
+        card.classList.toggle('is-open', card.dataset.cardId === mediaPickerDeviceId);
+    });
 }
 
 function renderMediaSidebar() {
@@ -1356,11 +1567,10 @@ function renderMediaSidebar() {
         // panel even when the selected device's media has not changed.
         mediaPickerKey = '';
         view.insertAdjacentHTML('beforeend', `
-            <aside id="mediaSidebar" class="media-sidebar" aria-label="Device media">
+            <aside id="mediaSidebar" class="media-sidebar" aria-label="Films">
                 <div class="media-sidebar-head">
                     <div>
-                        <p class="eyebrow">Device media</p>
-                        <h2 class="media-sidebar-title" data-picker-title>Media</h2>
+                        <h2 class="media-sidebar-title" data-picker-title>Films</h2>
                         <p class="media-sidebar-current" data-picker-current></p>
                     </div>
                     <button class="btn btn-ghost" type="button" data-action="close-media-picker">Close</button>
@@ -1376,10 +1586,10 @@ function renderMediaSidebar() {
     const key = JSON.stringify([device.device_id, device.online, device.video_file, media]);
     if (key !== mediaPickerKey) {
         mediaPickerKey = key;
-        sidebar.querySelector('[data-picker-title]').textContent = `Media for ${device.label || device.device_id}`;
+        sidebar.querySelector('[data-picker-title]').textContent = `Films for ${device.label || device.device_id}`;
         sidebar.querySelector('[data-picker-current]').textContent = device.online
-            ? `Selected: ${videoLabel(device.video_file)}`
-            : 'Device offline — loading and uploading are unavailable.';
+            ? `Chosen: ${filmTitle(device.video_file)}`
+            : 'This screen is not answering, so its film cannot be changed.';
         sidebar.querySelector('[data-picker-media]').innerHTML = renderMedia(device);
     }
     const upload = sidebar.querySelector('[data-picker-upload]');
@@ -1399,7 +1609,7 @@ function renderMedia(device) {
         : `${media.length} file${media.length === 1 ? '' : 's'} on ${isController ? 'this controller' : device.device_id}`;
 
     const toolbar = `
-        <div class="media-toolbar">
+        <div class="media-toolbar adv">
             <span>${esc(countLabel)}</span>
             <button class="btn btn-small" type="button" data-action="media-refresh" data-device="${esc(device.device_id)}">
                 Refresh
@@ -1412,40 +1622,38 @@ function renderMedia(device) {
     }
 
     if (!media.length) {
-        return `${toolbar}<div class="media-empty">No videos found on this device.</div>`;
+        return `${toolbar}<div class="media-empty">No films here yet. Add one below.</div>`;
     }
 
     const rows = media.map((item) => {
+        const current = item.name === device.video_file;
         const details = [
+            item.name,
             fmtSize(item.size),
-            item.format || '?',
             item.video_codec || '?',
             item.width && item.height ? `${item.width}×${item.height}` : '',
-            item.duration ? `${Number(item.duration).toFixed(1)}s` : '',
-        ].filter(Boolean).join(' · ');
+            item.location === 'usb' ? 'USB stick' : 'disk',
+        ].filter(Boolean).join(', ');
 
         return `
-            <div class="media-row">
-                <div class="media-main">
-                    <div class="media-name">
-                        ${esc(item.name)}
-                        ${item.name === device.video_file ? '<span class="badge badge-hevc">Selected</span>' : ''}
-                        <span class="badge ${item.location === 'usb' ? 'badge-usb' : ''}">
-                            ${item.location === 'usb' ? 'USB' : 'DISK'}
-                        </span>
-                        ${item.is_optimized ? '<span class="badge badge-hevc">HEVC</span>' : ''}
-                    </div>
-                    <div class="media-details">${esc(details)}</div>
+            <div class="film-row ${current ? 'is-current' : ''}">
+                <div class="film-thumb"><img src="${esc(thumbnailUrl(device, item.name))}" alt="" loading="lazy" onerror="this.remove()"></div>
+                <div class="film-text">
+                    <div class="film-title" title="${esc(item.name)}">${esc(filmTitle(item.name))}</div>
+                    <div class="film-length">${item.duration ? esc(fmtClock(item.duration)) : 'Length unknown'}</div>
                 </div>
-                <div class="media-actions">
-                    <button class="btn btn-small" type="button"
+                ${current ? '<span class="film-now">Chosen</span>' : `
+                    <button class="btn" type="button"
                             data-action="load-video"
                             data-device="${esc(device.device_id)}"
                             data-file="${esc(item.name)}"
-                            ${device.online ? '' : 'disabled'}>
-                        ${isController ? 'Use in cluster' : 'Load'}
-                    </button>
-                </div>
+                            aria-label="Choose ${esc(filmTitle(item.name))}"
+                            ${device.online ? '' : 'disabled'}>Choose</button>
+                `}
+                <div class="film-details adv">${esc(details)}${current ? `
+                    <button class="btn btn-small" type="button" data-action="load-video"
+                            data-device="${esc(device.device_id)}" data-file="${esc(item.name)}"
+                            ${device.online ? '' : 'disabled'}>Load again</button>` : ''}</div>
             </div>
         `;
     }).join('');
@@ -1549,7 +1757,7 @@ async function copyLogs() {
         }
         area.remove();
         toast(
-            copied ? 'Logs copied.' : 'Copy failed — select the text and copy manually.',
+            copied ? 'Logs copied.' : 'That did not copy. Select the text and copy it yourself.',
             copied ? 'ok' : 'error'
         );
     }
@@ -1557,8 +1765,12 @@ async function copyLogs() {
 
 /* ---------- Tabs ---------- */
 
+function activeTab(deviceId) {
+    return activeTabs.get(deviceId) || 'config';
+}
+
 function applyTab(deviceId) {
-    const tab = activeTabs.get(deviceId) || 'config';
+    const tab = activeTab(deviceId);
     document.querySelectorAll('[data-tab]').forEach((button) => {
         const active = button.dataset.tab === tab;
         button.classList.toggle('active', active);
@@ -1567,6 +1779,8 @@ function applyTab(deviceId) {
     document.querySelectorAll('[data-panel]').forEach((panel) => {
         panel.hidden = panel.dataset.panel !== tab;
     });
+    const form = document.querySelector('.config-form');
+    if (form) form.hidden = !(tab in SETTINGS_TABS);
 }
 
 function switchTab(tab) {
@@ -1579,14 +1793,12 @@ function switchTab(tab) {
 /* ---------- Actions ---------- */
 
 async function scanNetwork() {
-    lastScanAt = Date.now();
     try {
         await postJson('/api/discover', {});
-        toast('Discovery broadcast sent.', 'info');
+        toast('Looking for screens on this network.', 'info');
     } catch (error) {
         toast(`Scan failed: ${error.message}`, 'error');
     }
-    if (route.name === 'grid') render();
 }
 
 document.addEventListener('click', (event) => {
@@ -1610,6 +1822,12 @@ document.addEventListener('click', (event) => {
             break;
         case 'scan':
             scanNetwork();
+            break;
+        case 'play-all':
+            sendTransport(true);
+            break;
+        case 'stop-all':
+            sendTransport(false);
             break;
         case 'reload':
             window.location.reload();
@@ -1698,6 +1916,13 @@ document.addEventListener('drop', (event) => {
     if (file) startUpload(zone.dataset.device, file);
 });
 
+// Do not leave an Advanced tab open once its button is gone.
+window.addEventListener('ksync:mode', () => {
+    const simple = document.documentElement.dataset.mode === 'simple';
+    if (simple && route.name === 'device' && ADVANCED_TABS.has(activeTab(route.id))) switchTab('config');
+    if (state) renderDock();
+});
+
 window.addEventListener('hashchange', () => {
     closeMediaPicker();
     const next = readRoute();
@@ -1713,10 +1938,18 @@ window.addEventListener('hashchange', () => {
 });
 
 window.addEventListener('beforeunload', (event) => {
-    if (!formDirty) return;
+    if (!formDirty && !Timeline.isDirty()) return;
     event.preventDefault();
     event.returnValue = '';
 });
 
+/* Whatever moves with the film. Browsers pause this while the page is hidden. */
+function animate() {
+    if (state && route.name === 'grid') paintDock();
+    else if (state && route.name === 'schedule') Timeline.tick();
+    window.requestAnimationFrame(animate);
+}
+
 refresh();
 window.setInterval(refresh, REFRESH_MS);
+animate();

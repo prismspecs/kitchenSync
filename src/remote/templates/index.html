@@ -4,46 +4,48 @@
     <meta charset="utf-8">
     <title>kSync</title>
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%2317181a'/><path d='M10 8v16M10 16l9-8M10 16l9 8' stroke='%23fff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/></svg>">
-    <link rel="stylesheet" href="/static/css/app.css?v=6">
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%2314171a'/><path d='M6 16h20' stroke='%23fff' stroke-width='3'/><circle cx='16' cy='16' r='5' fill='%231d55f0' stroke='%23fff' stroke-width='3'/></svg>">
+    <script src="/static/js/look.js?v=2"></script>
+    <link rel="stylesheet" href="/static/css/app.css?v=15">
+    <link rel="stylesheet" href="/static/css/timeline.css?v=2">
 </head>
 <body>
+    <div id="wallpaper" class="wallpaper" aria-hidden="true"></div>
+
     <header class="topbar">
-        <a class="brand" href="#/">
-            <span class="brand-mark" aria-hidden="true"></span>
-            <span>kSync</span>
-        </a>
-        <div class="topbar-status">
-            <span id="clusterPill" class="pill pill-muted">
-                <span class="dot dot-unknown"></span>
-                <span id="clusterText">Connecting&hellip;</span>
-            </span>
-            <span id="clusterMeta" class="topbar-meta"></span>
-        </div>
-        <div class="topbar-actions">
-            <span id="connection" class="connection connection-pending" title="Controller connection">
-                <span class="dot"></span><span id="connectionText">Connecting</span>
-            </span>
-            <button type="button" class="btn btn-ghost" id="scanBtn" data-action="scan">Scan network</button>
-            <a class="btn btn-ghost" href="/classic" title="Fleet update and cluster transport live here">Classic UI</a>
-        </div>
+        <a class="bar-item brand" href="#/"><span class="brand-line" aria-hidden="true"></span>kSync</a>
+        <span id="clusterPill" class="bar-item" role="status">
+            <span class="dot dot-unknown" aria-hidden="true"></span>
+            <span id="clusterText">Connecting&hellip;</span>
+        </span>
+        <div class="topbar-gap" role="status" aria-live="polite"><span id="toast" class="toast" hidden></span></div>
+        <button type="button" class="bar-item adv" id="scanBtn" data-action="scan">Scan network</button>
+        <a class="bar-item adv" href="/classic" title="Fleet update lives here">Classic UI</a>
+        <button type="button" class="bar-item bar-icon" data-look="theme" aria-label="Switch theme">
+            <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18"><circle cx="9" cy="9" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M9 2a7 7 0 0 1 0 14z" fill="currentColor"/></svg>
+        </button>
+        <button type="button" class="bar-item" role="switch" data-look="mode" aria-checked="false">Advanced<span class="switch" aria-hidden="true"></span></button>
     </header>
 
     <main id="view" class="view">
         <div class="loading">Connecting to controller&hellip;</div>
     </main>
 
-    <footer class="footer">
-        <span>kSync controller</span>
-        <span id="footerMeta"></span>
-    </footer>
-
-    <div id="toast" class="toast" role="status" aria-live="polite"></div>
-
+    <section id="dock" class="dock" aria-label="Playback" hidden>
+        <button type="button" class="dock-play" data-action="play-all"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M3 1l11 7-11 7z"/></svg>Play all</button>
+        <button type="button" class="dock-stop" data-action="stop-all"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M2 2h12v12H2z"/></svg>Stop all</button>
+        <div class="dock-film">
+            <strong id="dockFilm"></strong>
+            <span id="dockMeta"></span>
+        </div>
+        <div class="dock-line" aria-hidden="true"><span id="dockProgress"></span></div>
+        <a class="dock-edit" href="#/schedule">Edit timeline</a>
+    </section>
 
     <datalist id="videoOptions"></datalist>
     <datalist id="scheduleOptions"></datalist>
 
-    <script src="/static/js/app.js?v=7"></script>
+    <script src="/static/js/timeline.js?v=2"></script>
+    <script src="/static/js/app.js?v=20"></script>
 </body>
 </html>
