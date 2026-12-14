@@ -7,9 +7,9 @@ Handles MIDI output and scheduling
 
 import time
 import glob
-import bisect
-from typing import List, Dict, Any, Set, Optional
-from core.logger import log_info
+from typing import List, Dict, Any, Optional
+
+from protocols.cue_scheduler import CueScheduler
 
 
 # Try to import rtmidi
@@ -281,232 +281,18 @@ class MidiManager:
             print(f"Error closing MIDI: {e}")
 
 
-class MidiScheduler:
-    """Handles scheduled MIDI events"""
-
+class MidiScheduler(CueScheduler):
     def __init__(self, midi_manager: MidiManager):
-        self.midi_manager = midi_manager
-        self.schedule: List[Dict[str, Any]] = []
-        self.triggered_cues: Set[str] = set()
-        self.is_running = False
-        self.start_time: Optional[float] = None
-        self.video_duration: Optional[float] = None
-        self.loop_count = 0
-        self.enable_looping = True
-        self.previous_playback_time = None  # Track previous position for loop detection
-        self.last_effective_time: Optional[float] = (
-            None  # Fire cues only as time advances
-        )
-        self._next_cue_index = 0
+        super().__init__(midi_manager, "midi")
 
-    def reset(self, seek_time: Optional[float] = None):
-        """Reset triggered cues for fresh playback or loop."""
-        self.triggered_cues.clear()
-        self._next_cue_index = 0
+    def accepts(self, cue: Dict[str, Any]) -> bool:
+        return is_midi_cue(cue)
 
-        # If resetting to a specific time, find the correct starting index
-        if seek_time is not None and self.schedule:
-            times = [cue.get("time", 0) for cue in self.schedule]
-            self._next_cue_index = bisect.bisect_left(times, seek_time)
+    def send(self, cue: Dict[str, Any]) -> None:
+        self.output.send_cue_message(cue)
 
-        # Clear Arduino state and serial buffers when looping
-        if (
-            hasattr(self.midi_manager, "use_serial")
-            and self.midi_manager.use_serial
-            and hasattr(self.midi_manager.midi_out, "flush_buffers")
-        ):
-            # print(" Resetting Arduino state for loop...")
-            self.midi_manager.midi_out.flush_buffers()
-
-        # After a reset (loop or seek), treat the next tick as a fresh start
-        self.previous_playback_time = None
-        self.last_effective_time = None
-
-    def load_schedule(self, schedule: List[Dict[str, Any]]) -> None:
-        """Load legacy/MIDI cues, never timeline cues for another protocol."""
-        self.schedule = sorted(
-            (cue for cue in schedule if is_midi_cue(cue)),
-            key=lambda x: x.get("time", 0),
-        )
-        self.triggered_cues.clear()
-        self._next_cue_index = 0
-        log_info(f"Loaded MIDI schedule with {len(self.schedule)} cues", component="midi")
-
-    def start_playback(
-        self, start_time: float, video_duration: Optional[float] = None
-    ) -> None:
-        """Start MIDI playback"""
-        self.start_time = start_time
-        self.video_duration = video_duration
-        self.is_running = True
-        self.loop_count = 0
-        self.previous_playback_time = None
-        self.last_effective_time = None
-        self.reset()
-        log_info("Started MIDI playback", component="midi")
-
-    def stop_playback(self) -> None:
-        """Stop MIDI playback"""
-        self.is_running = False
-        self.start_time = None
-        self.previous_playback_time = None  # Reset to prevent comparison issues
-        log_info("Stopped MIDI playback", component="midi")
-
-    def process_cues(self, current_time: float) -> None:
-        """Process MIDI cues for current time with optimized pointer-based iteration"""
-        if not self.is_running or self.start_time is None or not self.schedule:
-            return
-
-        # Validate current_time parameter
-        if current_time is None or not isinstance(current_time, (int, float)):
-            return
-
-        playback_time = current_time
-
-        # Robust loop detection
-        loop_detected = False
-        regression_detected = (
-            self.previous_playback_time is not None
-            and playback_time + 0.5 < self.previous_playback_time
-        )
-
-        if self.video_duration is not None and self.video_duration > 0:
-            effective_time = playback_time % self.video_duration
-            if regression_detected:
-                loop_detected = True
-                self.loop_count += 1
-            else:
-                computed_loop = int(playback_time // self.video_duration)
-                if computed_loop > self.loop_count:
-                    loop_detected = True
-                    self.loop_count = computed_loop
-        else:
-            effective_time = playback_time
-            if regression_detected:
-                loop_detected = True
-                self.loop_count += 1
-
-        if loop_detected:
-            self.reset()
-            log_info(f"MIDI schedule loop #{self.loop_count} started", component="midi")
-            self.previous_playback_time = playback_time
-            self.last_effective_time = effective_time
-            return
-
-        # Handle backward jumps (seeks) without full loop
-        if self.last_effective_time is not None and effective_time < self.last_effective_time:
-            self.reset(effective_time)
-            self.last_effective_time = effective_time
-            self.previous_playback_time = playback_time
-            return
-
-        # On first tick, initialize
-        if self.last_effective_time is None:
-            self.last_effective_time = effective_time
-            self.previous_playback_time = playback_time
-            # Find starting index for immediate start
-            times = [cue.get("time", 0) for cue in self.schedule]
-            self._next_cue_index = bisect.bisect_left(times, effective_time)
-            return
-
-        # Process cues from the current pointer
-        while self._next_cue_index < len(self.schedule):
-            cue = self.schedule[self._next_cue_index]
-            cue_time = cue.get("time", 0)
-            
-            if cue_time <= effective_time:
-                # Trigger cue
-                cue_type = cue.get("type")
-                if not cue_type:
-                    velocity = cue.get("velocity", 0)
-                    cue_type = "note_on" if velocity > 0 else "note_off"
-
-                cue_id = f"{cue_time}_{cue_type}_{cue.get('note', 0)}_{cue.get('channel', 1)}"
-
-                if cue_id not in self.triggered_cues:
-                    self.midi_manager.send_cue_message(cue)
-                    self.triggered_cues.add(cue_id)
-                    # Only log if specifically debugging; otherwise too noisy
-                    # log_info(f"MIDI at {cue_time}s: {cue_type}", component="midi")
-                
-                self._next_cue_index += 1
-            else:
-                # Cues are sorted, so we can stop here
-                break
-
-        self.last_effective_time = effective_time
-        self.previous_playback_time = playback_time
-
-    def get_current_cues(
-        self, current_time: float, window: float = 0.5
-    ) -> List[Dict[str, Any]]:
-        """Get cues that are currently active (within time window)"""
-        # Safety check for None or invalid current_time
-        if current_time is None or not isinstance(current_time, (int, float)):
-            return []
-
-        # Adjust time for looping
-        effective_time = self._get_loop_adjusted_time(current_time)
-
-        current_cues = []
-        for cue in self.schedule:
-            cue_time = cue.get("time", 0)
-            if abs(effective_time - cue_time) <= window:
-                current_cues.append(cue)
-        return current_cues
-
-    def get_upcoming_cues(
-        self, current_time: float, lookahead: float = 10.0
-    ) -> List[Dict[str, Any]]:
-        """Get upcoming cues within lookahead time"""
-        # Safety check for None or invalid current_time
-        if current_time is None or not isinstance(current_time, (int, float)):
-            return []
-
-        # Adjust time for looping
-        effective_time = self._get_loop_adjusted_time(current_time)
-
-        upcoming_cues = []
-        for cue in self.schedule:
-            cue_time = cue.get("time", 0)
-            if effective_time < cue_time <= effective_time + lookahead:
-                upcoming_cues.append(cue)
-        return upcoming_cues[:5]  # Limit to next 5 cues
-
-    def get_recent_cues(
-        self, current_time: float, lookback: float = 5.0
-    ) -> List[Dict[str, Any]]:
-        """Get recently triggered cues"""
-        # Safety check for None or invalid current_time
-        if current_time is None or not isinstance(current_time, (int, float)):
-            return []
-
-        recent_cues = []
-        for cue in self.schedule:
-            cue_time = cue.get("time", 0)
-            if current_time - lookback <= cue_time <= current_time:
-                recent_cues.append(cue)
-        return recent_cues[-5:]  # Last 5 cues
-
-    def _get_loop_adjusted_time(self, current_time: float) -> float:
-        """Get time adjusted for looping"""
-        # Safety check for None or invalid current_time
-        if current_time is None or not isinstance(current_time, (int, float)):
-            return 0.0
-
-        if (
-            self.enable_looping
-            and self.video_duration
-            and current_time >= self.video_duration
-        ):
-            return current_time % self.video_duration
-        return current_time
-
-    def get_stats(self) -> Dict[str, int]:
-        """Get scheduler statistics"""
-        return {
-            "total_cues": len(self.schedule),
-            "triggered_cues": len(self.triggered_cues),
-            "remaining_cues": len(self.schedule) - len(self.triggered_cues),
-            "loop_count": self.loop_count,
-        }
+    def reset(self, seek_time: Optional[float] = None) -> None:
+        super().reset(seek_time)
+        flush = getattr(getattr(self.output, "midi_out", None), "flush_buffers", None)
+        if flush:
+            flush()

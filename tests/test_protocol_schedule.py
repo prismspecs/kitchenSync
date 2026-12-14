@@ -7,13 +7,16 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "src"))
 
 from core.schedule import Schedule, ScheduleError, validate_schedule, validate_schedule_cues
+from protocols.cue_scheduler import CueScheduler
+from protocols.midi_handler import MidiScheduler
 from protocols.dmx_handler import DmxOutput, Universe, art_dmx
 from protocols.osc_handler import OscScheduler
 
@@ -145,6 +148,87 @@ class TestDmxOutput(unittest.TestCase):
             self.assertEqual(len(output._universes), 1)
             output.forget_others([])
             self.assertEqual(len(output._universes), 0)
+
+
+class TestCueTiming(unittest.TestCase):
+    """A film of 10 s with a cue every second, named after its moment."""
+
+    def make(self, length=10.0, times=range(0, 10)):
+        self.sent, self.now = [], 0.0
+        scheduler = CueScheduler(SimpleNamespace(send_cue=lambda cue: self.sent.append(cue["time"])), "osc")
+        scheduler.load_schedule([{"time": time, "protocol": "osc"} for time in times])
+        scheduler.start_playback(length)
+        clock = patch("protocols.cue_scheduler.time.monotonic", lambda: self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
+        return scheduler
+
+    def play(self, scheduler, start, end, step=0.02):
+        for tick in range(round((end - start) / step)):
+            self.now += step
+            scheduler.process_cues(start + tick * step)
+
+    def test_every_loop_sends_every_cue_once(self):
+        scheduler = self.make(times=[0, 5, 9.99, 10.0])
+        for _ in range(3):
+            self.play(scheduler, 0.01, 10.0)
+        self.assertEqual(self.sent, [0, 5, 9.99, 10.0, 0, 5, 9.99, 10.0, 0, 5, 9.99])
+
+    def test_a_wrong_position_near_the_end_sends_nothing(self):
+        """The player once said 0:00 for a tenth of a second, a second before the
+        end. Then every cue of the film was sent at once."""
+        scheduler = self.make()
+        self.play(scheduler, 0, 8.5)
+        self.play(scheduler, 0, 0.1)
+        self.play(scheduler, 8.6, 10)
+        self.play(scheduler, 0, 0.5)
+        self.assertEqual(self.sent, [*range(10), 0])
+
+    def test_an_estimate_past_the_end_does_not_start_the_film_twice(self):
+        scheduler = self.make()
+        self.play(scheduler, 0, 9.98)
+        for position in (9.99, 10.03, 9.98, 10.04, 0.02, 0.06):
+            scheduler.process_cues(position)
+        self.assertEqual(self.sent, [*range(10), 0])
+
+    def test_a_held_up_player_sends_its_cues_late(self):
+        scheduler = self.make()
+        self.play(scheduler, 0, 2.5)
+        self.play(scheduler, 5.5, 6.5)
+        self.assertEqual(self.sent, list(range(7)))
+
+    def test_joining_in_the_middle_does_not_send_what_was_missed(self):
+        scheduler = self.make(length=100.0, times=[0, 5, 50, 60])
+        self.play(scheduler, 58, 61)
+        self.assertEqual(self.sent, [60])
+
+    def test_the_old_position_after_a_jump_sends_nothing(self):
+        scheduler = self.make()
+        self.play(scheduler, 0, 8.5)
+        self.sent.clear()
+        scheduler.reset(2.0)
+        self.play(scheduler, 8.5, 8.6)  # until the player has arrived
+        self.play(scheduler, 2.0, 4.5)
+        self.assertEqual(self.sent, [3, 4])
+
+    def test_without_a_known_length(self):
+        scheduler = self.make(length=0.0)
+        self.play(scheduler, 0, 9.5)
+        scheduler.process_cues(9.47)
+        self.play(scheduler, 0, 1.5)
+        self.assertEqual(self.sent, [*range(10), 0, 1])
+
+
+class TestMidiScheduler(unittest.TestCase):
+    def test_midi_cues_go_to_the_box_and_old_commands_are_cleared_at_the_start(self):
+        box = MagicMock()
+        scheduler = MidiScheduler(box)
+        cues = [{"time": 0.0, "note": 60, "velocity": 127}, {"time": 0.1, "protocol": "osc"}]
+        scheduler.load_schedule(cues)
+        scheduler.start_playback(10.0)
+        box.midi_out.flush_buffers.assert_called()
+        scheduler.process_cues(0.2)
+        box.send_cue_message.assert_called_once_with(cues[0])
 
 
 class TestOscScheduler(unittest.TestCase):

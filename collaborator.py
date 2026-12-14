@@ -780,7 +780,7 @@ class CollaboratorPi:
             self._sync_thread = threading.Thread(target=self._sync_processor_loop, daemon=True)
             self._sync_thread.start()
             if self.midi_scheduler:
-                self.midi_scheduler.start_playback(self.system_state.start_time, self.video_player.get_duration())
+                self.midi_scheduler.start_playback(self.video_player.get_duration())
 
     def stop_playback(self) -> None:
         self._stop_sync_thread.set()

@@ -428,7 +428,7 @@ class LeaderPi:
         # Start protocol timelines on the leader only.
         video_duration = self.video_player.get_duration()
         if self.midi_scheduler:
-            self.midi_scheduler.start_playback(0.0, video_duration)
+            self.midi_scheduler.start_playback(video_duration)
         self.osc_scheduler.start_playback(video_duration)
         self.dmx_scheduler.start_playback(video_duration)
 

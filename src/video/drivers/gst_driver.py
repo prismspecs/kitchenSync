@@ -576,8 +576,8 @@ class GstDriver(VideoDriver):
                 Gst.SeekType.SET, 0,
                 Gst.SeekType.NONE, -1
             )
-            self._cached_position = 0.0
-            self._last_poll_time = time.time()
+            # The film is only read to its end here. About a second of it is still
+            # to be shown, so the position goes on until the poll sees it start over.
             log_info("Gst: Gapless loop point")
         elif t == Gst.MessageType.EOS:
             # Fallback path for hardware that doesn't support SEGMENT seeks

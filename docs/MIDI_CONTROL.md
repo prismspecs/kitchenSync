@@ -429,8 +429,7 @@ Control multiple relays at once:
 If your video loops, MIDI events will repeat automatically:
 
 - Events trigger again when video restarts
-- Loop counter available in debug mode
-- Can disable looping in MidiScheduler if needed
+- The log says each time a new loop starts
 
 ## Debug Mode
 
