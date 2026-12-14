@@ -72,8 +72,8 @@ the fleet pulls.
    tracked service file. Acceptable short-term; label or remove.
 6. **Comments describing the previous version of the code** — after 797 commits of
    fast iteration, treat comments as hints, not truth; delete wrong ones on sight.
-7. **Stale cache-busters/versions** — remote.js `?v=N` must move with the file
-   (currently v15; check `grep "remote.js?v=" src/remote/templates/index.html`).
+7. **Hand-kept version numbers** — scripts and styles no longer have one:
+   `?v={{version}}` is filled in by the controller (`page_version`). Do not add `?v=N`.
 
 ## Cleanup batching rules
 

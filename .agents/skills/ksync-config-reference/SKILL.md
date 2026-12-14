@@ -61,8 +61,9 @@ dormant = feature currently off in production.
 | position_poll_interval | float (0.05) | gst driver poll thread | all | yes (Advanced) | prod |
 | video_width / video_height | int (0/0) | gst driver sink caps | all | yes (Advanced) | 0 = native |
 | crop_mode | choice ("letterbox") | gst driver sink | all | yes | prod ("letterbox"/"crop-to-fill") |
-| display_mode | choice ("mirror") | screen_keeper, get_video_driver | L,C | Films panel | prod. "mirror" or "separate". Only matters with several displays. Not in `EDITABLE_CONFIG_FIELDS`: the Films panel sets it |
-| display_films | JSON ("{}") | DisplaysDriver, announcements | L,C | Films panel | prod. `{"DisplayPort-1": "left.mp4"}` by xrandr output name. Displays not listed show `video_file` |
+| display_mode | choice ("mirror") | screen_keeper, get_video_driver | L,C | Videos panel | prod. "mirror" or "separate". Only matters with several displays. Not in `EDITABLE_CONFIG_FIELDS`: the Videos panel sets it |
+| display_films | JSON ("{}") | DisplaysDriver, announcements | L,C | Videos panel | prod. `{"DisplayPort-1": "left.mp4"}` by xrandr output name. Displays not listed show `video_file` |
+| display_loop | choice ("together") | DisplaysDriver, announcements | L,C | Videos panel | prod. With a film per display: "together" starts all over when `video_file` ends, "alone" lets each repeat on its own |
 | overlay | bool (false) | debug overlay | all | yes | fragile historically (archaeology E2) |
 | enable_audio | bool (true; ini ships false) | gst driver flags | all | yes | prod. false → fakesink audio + flag stripped |
 | audio_output | choice ("hdmi") | setup/audio routing | L,C | yes | prod |
@@ -86,8 +87,8 @@ dormant = feature currently off in production.
 4. Place it: `SETTINGS_TABS` and `SETTING_WORDS` in
    `src/remote/templates/static/js/app.js` (unlisted keys land under Advanced,
    "Other"), and `ADVANCED_KEYS` in `remote.js` for the Classic UI.
-5. Any remote.js change: bump the version log line AND the cache-buster in
-   `src/remote/templates/index.html` (`remote.js?v=N`).
+5. Nothing to bump: the controller puts a version made from the files into every
+   `?v={{version}}`. A new script or style needs that suffix.
 6. Update the repo mirrors (`ksync.ini`, `ksync_collaborator.ini`) if the key ships
    with a non-default value.
 7. Test: extend tests (MockConfig in tests/test_sync_simulation.py has
@@ -109,4 +110,4 @@ Written 2026-07-06 (commit 608864e era). Re-verify:
 - Regenerate raw reads: `grep -rn "getint(\|getfloat(\|getboolean(" *.py src/ | grep -v manager.py | grep -o '"[a-z_]*"' | sort -u`
 - Whitelists: `grep -n "CONFIG_ROLE_KEYS" -A 20 src/config/manager.py`
 - sync_params stays removed: `grep -rn '"sync_params"' leader.py collaborator.py` (expect no matches)
-- remote.js version: `grep -n "remote.js?v=" src/remote/templates/index.html`
+- versions are automatic: `grep -n "def page_version" -A12 src/remote/controller.py`

@@ -1,4 +1,4 @@
-# kSync MIDI Relay Control
+# kSync Timeline and MIDI Relay Control
 
 > **Status: experimental.** There is nothing to switch on. The leader sends the OSC
 > cues in its schedule, and the MIDI cues too when a serial MIDI box is plugged in
@@ -21,51 +21,36 @@ kSync can send precisely-timed MIDI messages synchronized to video playback. Thi
 4. **External hardware** (MIDI-to-relay interface) receives messages and controls relays
 5. **Collaborator Pis** receive sync data but don't send MIDI (unless configured)
 
-## OSC Timeline Cues (Experimental)
+## The Timeline (Experimental)
 
-Choose **Edit timeline** in the web UI and add a cue. Each cue is stored in the
-leader's JSON schedule, alongside any MIDI cues:
+Choose **Edit timeline** in the web UI. The video can control anything that understands
+OSC, MIDI or DMX. Each thing is a **layer**, and a layer has **cues**: moments at which
+it does something.
 
-```json
-{
-  "id": "optional-editor-id",
-  "time": 12.5,
-  "protocol": "osc",
-  "host": "192.168.178.50",
-  "port": 9000,
-  "address": "/lights/scene",
-  "args": ["gallery-a", 2],
-  "label": "Gallery A: scene 2",
-  "lane": "Lights"
-}
-```
+| A layer sends | To | What a cue holds |
+|---|---|---|
+| OSC | an address on the network, like `192.168.1.50:9000` | a message and its values |
+| MIDI | the MIDI box plugged into the leader | note on, note off or control change |
+| DMX | an Art-Net box on the network, or every one if no address is given | a level from 0 to 255 for a channel and the ones after it, and a fade |
 
-`label` and `lane` are only for people: the name of the cue, and the row it appears
-in. Without a `lane` the editor takes the first part of the address (`/lights/scene`
-is Lights) or the relay output (note 62 is Output 3). Any other key is kept as it is.
+The leader is the only node that sends. Otherwise every screen would repeat the same
+real-world effect. Each cue is sent once per pass of the video.
 
-The leader is the only node that sends OSC, preventing every collaborator from
-repeating a real-world side effect. Saving changes the leader's local JSON schedule atomically and takes effect
-on the next Play; a USB-provisioned active schedule is read-only in the controller.
-The editor permits at most 250 cues / 24 KiB per schedule draft.
+### Editing
 
-### Timeline editing controls
-
-One line shows the whole film of the leader. Cues are stops on it, and every thing
-they control has its own row underneath. A row shows a bar from the moment something
-is turned on until it is turned off. Blue is the running show; the black bar is where
-you are working.
-
-- **Follow the show:** while the film plays, the line and the picture move with it.
+- **Add a layer:** the button, then a name and what it sends. Click a name to change the
+  layer later, **Mute** it (nothing is sent, the cues stay), move it or delete it.
+- **Add a cue:** the **+** beside a layer puts one where the line stands, also while the
+  show runs. Double-click a row to add one there. After an "on" it proposes the "off".
+- **Change a cue:** click it. Without a name it is called after its layer, "Motor on".
+- **Try it now** sends the cue straight away, without saving, and says if that failed. DMX
+  and OSC do not answer, so look at the thing itself.
+- **Follow the show:** while the video plays, the line and the picture move with it.
   Touching the line or a cue stops that; **Back to the show** resumes it. This needs a
   leader that reports its position (2026-12-14 or later).
-- **Look at a moment:** click or drag on the line. **Preview here** plays the film on
-  your computer only. If your copy has a different length from the film on the
+- **Look at a moment:** click or drag on the line. **Preview here** plays the video on
+  your computer only. If your copy has a different length from the video on the
   screens, it stays still, because it would show the wrong moments.
-- **Add a cue:** **Add a cue** puts it where the line stands, also while the show
-  runs. Double-click a row to add one there.
-- **Change a cue:** click it. Besides OSC messages, a cue can be a MIDI note on, note
-  off or control change.
 - **Move a cue:** drag it, on the line or in its row. It snaps to a step that gets
   finer as you zoom; hold **Alt** for an exact time. Arrow keys nudge a focused cue,
   **Shift** makes it ten steps, **Escape** cancels a drag, **Delete** removes it.
@@ -73,10 +58,40 @@ you are working.
 - **Zoom:** scroll over the line, or use the slider. **Shift** and scroll pans.
 - **Save:** the editor reads the timeline back from the leader before it says
   "Saved". A running show keeps its old cues until the next Play.
-- **Try it now** sends one OSC message straight away, without saving. MIDI cues
-  cannot be tried yet.
 
-Cues after the end of the film are kept and mentioned, but they never play.
+Cues after the end of the video are kept and mentioned, but they never play. A timeline
+from the USB stick can only be changed there.
+
+### The file
+
+`schedule.json` on the leader. A plain list of cues is still valid; the editor writes:
+
+```json
+{
+  "layers": [
+    {"name": "Lamp", "protocol": "dmx", "host": "", "universe": 0, "channel": 10},
+    {"name": "Sound", "protocol": "osc", "host": "192.168.178.50", "port": 9000, "muted": true}
+  ],
+  "cues": [
+    {"time": 4, "lane": "Lamp", "protocol": "dmx", "host": "", "universe": 0,
+     "channel": 10, "values": [255, 0, 0], "fade": 2},
+    {"time": 12.5, "lane": "Sound", "protocol": "osc", "host": "192.168.178.50",
+     "port": 9000, "address": "/scene", "args": ["gallery-a", 2], "label": "Gallery A"}
+  ]
+}
+```
+
+A cue belongs to the layer named in `lane` and repeats its address, so it can be sent
+as it is. `label` is only for people. Any other key is kept. At most 250 cues, 64
+layers and 24 KiB.
+
+### DMX
+
+kSync sends Art-Net (UDP port 6454) to a box that turns it into DMX. USB DMX sticks are
+not supported yet. All 512 channels of a universe are sent, again every second, and 40
+times a second during a fade. A value stays until another cue changes it, **also after
+Stop**. If a light desk sends to the same universe, the two will fight; give kSync a
+universe of its own. Not yet tried with a real box.
 
 ## MIDI Message Format
 

@@ -5,7 +5,7 @@ description: >
   references, decisions with dates and reasons, palette/type/motion tokens, what
   belongs in Simple vs Advanced, the vocabulary, how the timeline editor works,
   and open questions. Load this before changing anything a user sees in the web UI
-  (templates, app.css, app.js, timeline.css, timeline.js, look.js), and update it in the same change whenever
+  (templates, app.css, app.js, timeline.css, timeline.js, cues.js, live.js, displays.js, look.js), and update it in the same change whenever
   a design decision is made or reversed.
 ---
 
@@ -48,26 +48,35 @@ References they chose, and what they liked in each:
 | 2026-12-14 | One fixed palette. The film gives the main page its wallpaper, never the interface its colours. Colours sampled from the film were built and dropped the same day: "keep the film colors thing out of the UI choices" | Owner |
 | 2026-12-14 | Keep all three drafts forever, unedited. New rounds are new files | Owner |
 | 2026-12-14 | Editor: the lanes for what cues drive (lights, motor, ...) are ALWAYS visible, not Advanced: "a really great sexy clean feature" | Owner |
-| 2026-12-14 | The main page is the grid of screens with film thumbnails | Owner |
+| 2026-12-14 | The main page is the grid of screens with video thumbnails | Owner |
 | 2026-12-14 | Wallpaper on the main page only. Settings and editing sit on plain paper | Agent |
 | 2026-12-14 | A device loops its last film from boot, even if its TV is switched on later. With nothing to play, the TV shows the kSync logo and "Awaiting command" | Owner |
 | 2026-12-14 | Cue outputs (OSC, MIDI, ...) have no on/off settings. The timeline and what is plugged in decide; the settings page reports it in one group | Owner |
 | 2026-12-14 | Settings run from everyday to specialist. Specialist ones (sync method, installation name, direct cable address, ...) have their own Advanced tab | Owner |
 | 2026-12-14 | Nobody is told to restart anything. A saved setting restarts kSync on that device by itself | Owner asked why OSC needed it; Agent applied it to every setting |
 | 2026-12-14 | One button, Play or Stop, when the show reports what it is doing. Both when it cannot (older device) | Agent |
-| 2026-12-14 | Uploading sits in the Films tab instead of above the settings | Agent |
+| 2026-12-14 | Uploading sits in the Videos tab instead of above the settings | Agent |
 | 2026-12-14 | No stock AI design, ever. Seeing the pop-up message with a green stripe down its left edge: "I reallllllly dislike this AI slop design ... never ever do it again. ever." See **Never** | Owner |
 | 2026-12-14 | Messages appear as a tile in the top bar, where they cover nothing, and only when the page does not already show the result | Agent |
 | 2026-12-14 | The ban on stock AI looks covers everything kSync shows, also the client sheet and the Classic UI: "we need to rid the design of this stuff" | Owner |
 | 2026-12-14 | Timeline editor built from draft C. The chosen cue takes the place of the screen's name beside the picture, so nothing floats and the line stays put | Agent |
 | 2026-12-14 | In the editor blue means the running show and ink means where you are working. Touching the line lets go of the show; "Back to the show" takes hold again | Agent |
-| 2026-12-14 | Lanes name themselves from the message and can be renamed. A bar runs from "on" to "off"; a name turns blue while its thing is on | Agent |
-| 2026-12-14 | Films cannot be switched with one click in the editor, as in draft C, because that restarts the show. "Change film" leads to the films of the leader | Agent |
+| 2026-12-14 | Old cues get a layer named after their message (`/lights/scene` is Lights). A bar runs from "on" to "off"; a name turns blue while its thing is on | Agent |
+| 2026-12-14 | The editor does not name the video, its length or a way to change it: "this line seems pointless and confusing". The length is on the line, the video is chosen on the main page | Owner |
 | 2026-12-14 | The computer that runs kSync never asks for a password, so nothing changes for whoever sits there. Other devices are turned away until one is set, with the way to set it | Agent |
 | 2026-12-14 | The login looks like the idle screen: the name, the line, the blue stop | Agent |
 | 2026-12-14 | One computer with several displays can mirror or show different films, "easily configurable from our interface". One wide picture across displays is two films for now | Owner |
 | 2026-12-14 | No mode switch for that. In the films of a screen: pick a display or "Both displays", then its film. The picker exists only with more than one display | Agent |
 | 2026-12-14 | A screen with a film per display shows them side by side on its tile, left to right as plugged in | Agent |
+| 2026-12-14 | The word is "video", not "film". Reverses the first choice | Owner |
+| 2026-12-14 | The main page moves: wallpaper and tiles show the moment the screens are at. A still picture "does not feel" intentional. Only on the computer that runs kSync, as a phone would have to load the whole video over WiFi; not with reduced motion | Owner asked; Agent chose the limits |
+| 2026-12-14 | A chosen tile does not change size. "The border color is enough" | Owner |
+| 2026-12-14 | Displays with videos of different length start over together, when the main video ends. A shorter one is black until then, a longer one is cut. Each on its own is a choice, "actually pretty cool" | Owner; Agent chose cutting the longer one |
+| 2026-12-14 | "Main video" names the one with the sound and the timeline. "Sound and timeline" was not understood | Owner |
+| 2026-12-14 | Layers. Adding one must be "very simple" and it must be clear that it can control anything, so the empty editor names examples and "Add a layer" is the only big button there | Owner |
+| 2026-12-14 | "What it sends" has three entries, OSC, MIDI and DMX, each with one sentence. It belongs to the layer with the address; a cue has only a moment and a command. MIDI's three commands are a field of the cue | Owner asked to split; Agent put the first part on the layer |
+| 2026-12-14 | A cue without a name is called after its layer ("Motor on"), shown as the placeholder of the name field. A new cue proposes the opposite of the one before it | Agent |
+| 2026-12-14 | The page loads again by itself after an update. The owner needed a hard refresh to see a new version | Agent |
 | 2026-12-14 | Light and dark both exist, following the system until the visitor picks one | Agent; owner unsure it matters |
 | 2026-12-14 | Simple speaks in words, Advanced adds the numbers. Advanced adds; it does not move things | Agent |
 
@@ -106,7 +115,7 @@ and eyebrow lines in every template and the client sheet; the rest need eyes.
 | Dots or colours that stand for nothing | A dot is always a screen's state, with the word beside it |
 | A message repeating what the page shows | Nothing |
 | Emoji as icons, an icon above every heading, bounce, fade-up on load | Leave it out |
-| Blur and shadow as decoration | Blur only where tiles float over the film. One exception: the deep shadow under the picture in the editor, which came with draft C |
+| Blur and shadow as decoration | Blur only where tiles float over the video. One exception: the deep shadow under the picture in the editor, which came with draft C |
 
 Where the list comes from: "That damn left-edge coloured line + curve on a panel!"
 (Kosta Canatselis, "Spot the Slop"); "Multicolored side tabs on every block of content"
@@ -116,7 +125,7 @@ repeat what is already visible, the Canva toast guidelines.
 
 ### The idle screen
 
-What a TV shows when no film covers it: during boot, with no film, after Stop, after
+What a TV shows when no video covers it: during boot, with no video, after Stop, after
 a failure. White wordmark on black, the line across the full width, and its stop
 parked at the left: nothing is playing yet. Black because it hangs in dark rooms and
 hides the edges on screens that are not 16:9. Source
@@ -134,11 +143,11 @@ should disappear in Simple with the class `adv`; there is no other mechanism.
 | Top bar | brand, screens online, light/dark, Advanced | Scan network, Classic UI |
 | Screen tile | thumbnail, name, status in words, settings | role, address, drift, latency, sync method, last seen, hardware, player, file |
 | This computer | only when no leader is on the network | always |
-| Films panel | thumbnail, title, length, Choose, add a film | file name, size, codec, resolution, location, Load again |
-| Playback bar | Play all, Stop all, film, where it is, Edit timeline | file name |
+| Videos panel | thumbnail, title, length, Choose, add a video | file name, size, codec, resolution, location, Load again |
+| Playback bar | Play all, Stop all, time, line, length, Edit timeline | nothing |
 | Password | all of it | nothing |
-| Timeline editor | everything, lanes included | each cue's message under its name, MIDI channel, snap step, drift lane, screen details |
-| Settings page | Settings tab (screen, sound, cue outputs, venue WiFi) and Films tab | Advanced tab, Logs tab, role and address, live numbers, refresh buttons, reset |
+| Timeline editor | everything, layers included | each cue's message under its name, DMX universe, snap step, drift lane, screen details |
+| Settings page | Settings tab (screen, sound, cue outputs, venue WiFi) and Videos tab | Advanced tab, Logs tab, role and address, live numbers, refresh buttons, reset |
 
 `SETTINGS_TABS` in `app.js` is the one place that says which setting sits where, and
 `SETTING_WORDS` gives each its plain label and one line of help. The device decides
@@ -151,7 +160,9 @@ so a new config key is never hidden, but it deserves a place and plain words.
 |---|---|
 | screen | node, device, collaborator |
 | display, by the name the monitor gives itself ("GRUNDIG TV") | output, connector, HDMI-A-0 (Advanced only) |
-| film | media, video file, asset |
+| video | film, media, asset |
+| main video | the one you hear and the timeline follows. Not: master, primary |
+| layer | track, lane, device |
 | Playing / Stopped | running, leading, system state |
 | Keeps time | leader |
 | In sync / Catching up | deviation, hard seek |
@@ -171,18 +182,26 @@ It is wording for visitors, NOT a sync-quality claim; those come from instrument
 `docs/interface/drafts-2026-12-14/C-line.html`. How to use it:
 `docs/MIDI_CONTROL.md`, "Timeline editing controls".
 
-- **Polls never rebuild it.** `render` builds once and again only when the film, its
+- **`cues.js` knows what cues and layers are**, without any page: what a cue says in
+  words, what it switches, the likeliest next command, sorting old cues into layers.
+  `timeline.js` is the page.
+- **A cue belongs to a layer by name (`lane`) and carries a full copy of the layer's
+  address**, so the player needs no lookup and older files stay valid. Every change to
+  a layer goes through `Cues.connect` for its cues.
+- **Polls never rebuild it.** `render` builds once and again only when the video, its
   length or the list of screens changes, and never while someone types or drags.
   `refresh` updates words and dots, `place` moves things after a zoom, `tick` runs
-  every frame for whatever moves with the film.
+  every frame for whatever moves with the video.
 - **Only the line scrolls sideways**: cues, lanes and ruler share one scroller, the
-  play button and lane names stand beside it.
+  play button and layer names stand beside it.
+- The forms of a cue and of a layer are about as tall as the picture, so the line does
+  not move when one opens. Check this after adding a field.
 - Crowded labels hide, the chosen cue's label never does. Where touch areas overlap,
   the nearest cue is meant.
 - "Saved" appears only after the leader has sent the same timeline back.
 - Unsaved work survives a lost leader and a visit to another page.
-- The picture moves only if this computer's copy is as long as the film on the leader.
-- The drift lane shows one pass of the film and one 25 fps frame either way. It exists
+- The picture moves only if this computer's copy is as long as the video on the leader.
+- The drift lane shows one pass of the video and one 25 fps frame either way. It exists
   only for a screen that follows another.
 
 ## Honest limits the design must respect
@@ -191,20 +210,24 @@ It is wording for visitors, NOT a sync-quality claim; those come from instrument
   Play or Stop. The browser counts on from there (`livePosition` in `app.js`), so the
   playhead can lag a seek by up to 10 s. A leader from before 2026-12-14 reports no
   position; then the line stays empty rather than showing a guess.
-- Thumbnails exist only for films this computer has a copy of.
+- Thumbnails and moving pictures exist only for videos this computer has a copy of, and
+  that its browser can play. Many browsers on Linux cannot play HEVC: the picture stays still.
 - Two identical TVs on one computer have the same name; only the socket tells them apart.
-- Choosing a film for one display restarts all displays of that computer, for about 5 s.
-- Pictures are this computer's copy of the film, not camera views of the screens.
+- Choosing a video for one display restarts all displays of that computer, for about 5 s.
+- Pictures are this computer's copy of the video, not camera views of the screens.
 - "On" in a lane is what the timeline asked for. Nothing reports back whether the
   light really came on. The relay box also switches itself off after 5 s
   (`docs/MIDI_CONTROL.md`), which a longer bar does not show.
+- DMX boxes never answer. "Sent" means it left this network card.
+- A leader from before layers keeps only the cues: no mute, no DMX, no empty layers. It
+  sends no `layers` key, which is how the page knows.
 
 ## Open questions
 
 - Should Stop ask first, or be locked during opening hours?
 - Friendly names: tiles show `device_id` (`pi-a0dd99`) until someone renames the box.
 - Should a saved timeline take over at the next loop instead of the next Play?
-- Should a screen that follows another play its own film when nothing leads? Today it
+- Should a screen that follows another play its own video when nothing leads? Today it
   shows the idle screen until the leader answers.
 
 ## Testing a change
@@ -213,8 +236,9 @@ Serve the templates against a made-up `/api/state`. Do not test Play or Stop on 
 live controller: they reach real screens. Cover: one screen, 20+, none, one offline,
 no leader, two or three displays, controller unreachable, an older device (no `is_playing`, no
 `cue_outputs`), 390 px wide, light and dark.
-Confirm keyboard focus survives a poll (1.5 s). Bump `?v=N` in `index.html` for
-every changed stylesheet or script.
+For the editor also: no layers, 10 layers, a USB timeline (read-only), an older leader.
+Confirm keyboard focus survives a poll (1.5 s). Versions of scripts and styles need no
+care: write `?v={{version}}`, and the controller fills in a number made from the files.
 
 ## Drafts
 

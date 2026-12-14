@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+### Layers, DMX, and Cues That Fire Once (2026-12-14)
+
+- **Fixed: every cue of the film was sent at once, about a second before each loop.** The player learns early that the file has been read to its end, and the driver then reported position 0 for a tenth of a second. The cue schedulers took that for a loop and a jump to the last second. The driver no longer does it, and OSC, DMX and MIDI now share one scheduler that does not believe sudden jumps (`src/protocols/cue_scheduler.py`). It also sends cues at the very end of the film and a MIDI cue at 0:00, which were skipped. Measured with a real leader, player and network: each cue once per loop.
+- **Layers.** A layer is one thing the show controls: name, what it sends, where to. Add, rename, mute, reorder and delete them in the timeline editor. Cues hold only a moment and a command. Timelines from before are sorted into layers when the editor reads them.
+- **DMX**, as Art-Net over the network, with fades. Tested against a program that listens, not against a lamp.
+- **"Try it now" works for MIDI and DMX too, and reports what happened** instead of only that the request left.
+- `schedule.json` may be `{"layers": [...], "cues": [...]}`; a plain list stays valid. Leaders send `layers` with `schedule_state`. To an older leader the page sends only the cues and does not offer DMX.
+- Code: `static/js/cues.js`, `timeline.js`, `src/protocols/`, `src/core/schedule.py`. Tests: `tests/test_protocol_schedule.py`, `tests/test_leader_transport.py`.
+
+### The Main Page Moves, and Displays Start Over Together (2026-12-14)
+
+- **Behaviour change: displays of one computer with videos of different length now start over together**, when the main video ends. Before, each repeated on its own. A shorter one goes black, a longer one is cut. New key `display_loop`: `together` (default) or `alone`, "When it ends" in the web UI. Screens on other computers are not covered yet (TODO.md).
+- **The background and the tiles of the main page show the moment the screens are at.** Only on the computer that runs kSync. The bar below shows the time and a moving stop.
+- The display with the sound and the timeline is called **Main video**.
+- A chosen tile keeps its size. The page says "video" instead of "film".
+- **The page loads again by itself after an update**, once, and not while someone is typing or has unsaved work. Versions of scripts and styles come from the files (`page_version`), so `?v=N` is no longer raised by hand.
+- Code: `static/js/live.js`, `displays.js`, `src/video/drivers/displays_driver.py`. Tests: `tests/test_displays_driver.py`, `tests/test_remote_controller.py`.
+
 ### Several Displays on One Computer (2026-12-14)
 
 - **A computer with more than one display can mirror a film or show a different one on each.** In the web UI open a screen's films, pick a display (or "Both displays"), then choose its film. The choice appears only on a screen with more than one display. The main page shows the films side by side.

@@ -117,6 +117,19 @@ player follows what it finds; they share only `display_mode` in `ksync.ini`.
 "fullscreen", not on which display. Position, sync, sound and cues come from
 `video_file` alone, also while its display is missing. The other players are slaved to
 its clock with the netclock join, so equal-length films stay frame-locked.
+With `display_loop = together` (default) the length of `video_file` rules: a longer
+film is cut there (`GstDriver.cut_at`), a shorter one hides at its end, is rewound in
+the dark and joins the next start (`repeats = False`, `SidePlayer`). `alone` lets each
+repeat on its own.
+
+**Cues**: `schedule.json` is a list of cues, or `{"layers": [...], "cues": [...]}`. A
+layer is for the editor, except `muted`: `Schedule.active_cues()` is what may be sent.
+One `CueScheduler` per protocol (`src/protocols/cue_scheduler.py`) on the leader turns
+the position into cues, once per loop. It doubts jumps of more than a second for 0.3 s,
+because one wrong position used to send every cue of the film. So a driver must never
+report a position it does not show: `SEGMENT_DONE` comes about a second BEFORE the end.
+DMX is Art-Net from the leader (`dmx_handler.py`): values are kept and repeated every
+second, also after Stop.
 
 ## Invariants (violation = incident)
 

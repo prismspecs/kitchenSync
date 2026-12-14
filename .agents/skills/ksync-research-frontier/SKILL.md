@@ -87,12 +87,14 @@ evidence discipline → `ksync-research-methodology`.
 
 - **Current state (verified)**: machinery exists and is dormant — `src/core/schedule.py`
   (cue parsing, ~25KB, supports JSON and MIDI files via optional mido),
-  `src/protocols/midi_handler.py` (MidiManager/MidiScheduler; leader runs a 20ms cue
+  `src/protocols/midi_handler.py` (MidiManager), `cue_scheduler.py` (shared by MIDI, OSC, DMX; leader runs a 20ms cue
   loop while the schedule has cues), `docs/MIDI_CONTROL.md` (473 lines), examples/*.json.
   Since 2026-12-14 the leader sends OSC cues, and MIDI cues when a serial box is
   plugged in, with no enable flags. Neither has been timed against picture. In
   software, on one machine, OSC cues left within 20 ms of the position the leader
   reported (one loop of the 20 ms cue thread). That says nothing about the light.
+  DMX over Art-Net exists since the same day, tested against a program that listens, not
+  against a lamp.
 - **Why interesting**: events inherit video-sync quality — a cluster firing relays/
   MIDI within ~10ms of picture across 20 nodes is a real capability gap in open
   tooling.

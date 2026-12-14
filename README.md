@@ -1,6 +1,6 @@
 # kSync
 
-kSync is a Raspberry Pi video-sync system for synchronized playback and protocol output (MIDI, OSC) across leader and collaborator nodes.
+kSync is a Raspberry Pi video-sync system for synchronized playback and protocol output (MIDI, OSC, DMX) across leader and collaborator nodes.
 
 > **Start here:** [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md) — architecture, how both sync modes work, network/port reference, config deployment model, and a diagnostics runbook.
 
