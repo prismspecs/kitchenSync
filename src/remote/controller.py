@@ -40,7 +40,12 @@ LOCAL_LEADER_ID = "remote-leader"
 
 cluster_state = ClusterState()
 config = ConfigManager("ksync_webui.ini")
-video_manager = VideoFileManager(config.video_file, config.usb_mount_point)
+# Only a stick with a ksync.ini on it belongs to the show.
+video_manager = VideoFileManager(
+    config.video_file,
+    config.usb_mount_point if config.usb_config_path else None,
+    scan_usb_drives=False,
+)
 command_manager = CommandManager()
 sync_broadcaster = SyncBroadcaster()
 sync_broadcaster.leader_id = LOCAL_LEADER_ID

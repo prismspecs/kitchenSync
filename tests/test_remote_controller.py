@@ -98,6 +98,31 @@ class TestRemoteController(unittest.TestCase):
             self.assertTrue(outside.exists())
             self.assertTrue((media / "ksync.ini").exists())
 
+    def test_the_controller_leaves_other_drives_alone(self):
+        """It runs on someone's own computer. Films on a backup drive that
+        happens to be plugged in are not part of the show."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            drive, stick = Path(tmpdir) / "drive", Path(tmpdir) / "stick"
+            for folder in (drive, stick):
+                folder.mkdir()
+                (folder / f"{folder.name}.mp4").write_bytes(b"film")
+            mounts = f"/dev/sdb1 on {drive} type ext4\n/dev/sdc1 on {stick} type vfat\n"
+            mounted = patch(
+                "video.file_manager.subprocess.run",
+                return_value=SimpleNamespace(returncode=0, stdout=mounts.replace(tmpdir, f"/media/..{tmpdir}")),
+            )
+            with mounted:
+                anywhere = controller.VideoFileManager()
+                careful = controller.VideoFileManager(scan_usb_drives=False)
+                with_stick = controller.VideoFileManager(usb_mount_point=str(stick), scan_usb_drives=False)
+                self.assertIsNotNone(anywhere.find_video_file("drive.mp4"))
+                self.assertIsNone(careful.find_video_file("drive.mp4"))
+                self.assertFalse(careful.delete_video("drive.mp4"))
+                self.assertTrue((drive / "drive.mp4").exists())
+                self.assertIsNone(with_stick.find_video_file("drive.mp4"))
+                self.assertIsNotNone(with_stick.find_video_file("stick.mp4"))
+        self.assertFalse(controller.video_manager.scan_usb_drives)
+
     def test_only_films_can_be_downloaded(self):
         """GET /api/media/download?filename=ksync_webui.ini returned the
         controller's config, WiFi passwords included."""

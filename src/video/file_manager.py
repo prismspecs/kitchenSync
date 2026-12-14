@@ -50,9 +50,13 @@ class VideoFileManager:
         configured_file: str = "media/sync_test.mp4",
         usb_mount_point: Optional[str] = None,
         cache_dir: Optional[str] = None,
+        scan_usb_drives: bool = True,
     ):
         self.configured_file = configured_file
         self.usb_mount_point = usb_mount_point
+        # A screen plays from whatever stick is put in. The controller runs on
+        # someone's own computer, so it looks only at usb_mount_point.
+        self.scan_usb_drives = scan_usb_drives
         
         # Calculate project root (one level up from src/)
         # We also check the current working directory as a safety fallback
@@ -619,6 +623,8 @@ class VideoFileManager:
 
     def _get_usb_mount_points(self) -> List[str]:
         """Get all USB mount points"""
+        if not self.scan_usb_drives:
+            return [self.usb_mount_point] if self.usb_mount_point else []
         mount_points = []
         try:
             mount_result = subprocess.run(["mount"], capture_output=True, text=True)
