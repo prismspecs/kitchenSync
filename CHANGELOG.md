@@ -10,6 +10,7 @@
 - Displays can come and go while it plays. A film belongs to the socket, so a missing TV does not push its film onto another display.
 - New keys `display_mode` (`mirror` or `separate`) and `display_films`. Devices report their displays in `leader_announce` and the heartbeat. Everyone who mirrors or has one display keeps plain `GstDriver`.
 - The idle screen is painted once per display.
+- Verified on the mini PC with a TV (HDMI) and a monitor (USB-C), both 1080p, by comparing what each display showed with the film files: both modes, switching through the web page (4 to 6 s), two restarts with both cables in, Stop and Play, a display switched off and on. Two test films of equal length stayed on the same millisecond over a loop and a seek. Not tested: more than two displays, 4K, different resolutions, a Raspberry Pi.
 - Code: `src/ui/displays.py`, `src/ui/display_window.py`, `src/video/drivers/displays_driver.py`, `static/js/displays.js`. Tests: `tests/test_displays.py`, `tests/test_displays_driver.py`, `tests/test_screen_keeper.py`.
 
 ### A Percent Sign in a Setting (2026-12-14)
