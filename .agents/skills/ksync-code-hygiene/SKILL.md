@@ -42,7 +42,7 @@ the fleet pulls.
 | `sync_params` in the start command | Leader broadcast it; zero readers — dead payload implying leader-controlled tuning | ✅ REMOVED from leader.py 2026-07-07 (Batch 3); tuning is per-device config by design |
 | `max_samples` config | Was hardcoded 3, ignoring config; property default was 10 | ✅ FIXED 2026-07-07 (Batch 3): config-driven, default 3 everywhere |
 | `arduino/test.py` | Standalone hardware util, no imports from main code | KEEP (hardware bring-up tool) but move under tools/ or examples/ |
-| `examples/` (3 tracked files: schedule JSONs) | Referenced by docs/MIDI_CONTROL.md workflows | KEEP while MIDI docs exist |
+| `examples/` (4 tracked files: schedule JSONs) | Referenced by docs/MIDI_CONTROL.md workflows | KEEP while MIDI docs exist |
 | `research/` | Only research.md + .gitignore tracked; 39 MB of cloned repos are already untracked | KEEP as history; never import from it |
 | `GEMINI.md` | Stale manifest: still called the P-controller *the* sync model | ✅ REPLACED with a thin pointer 2026-07-07 (Batch 1) |
 | `docs/MIDI_CONTROL.md` (473 lines) | Feature dormant (enable_midi=false in production; property default true — mismatch) | KEEP doc; add a "dormant as of 2026-07" banner; fix the default mismatch |

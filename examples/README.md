@@ -10,6 +10,10 @@ Complete example showing MIDI relay control with proper hardware addressing (Not
 ### Advanced Multi-Zone (`multi_zone_example.json`)  
 Complex schedule controlling multiple zones with timing coordination.
 
+### Relay Test (`relay_test_schedule.json`)
+30 MIDI cues that switch outputs 1-12 off, then some on and off again from 7:08 on.
+It used to ship as the default schedule; now a new leader starts with no cues.
+
 ## MIDI File Examples
 
 ### DAW Created (`daw_example.mid`)

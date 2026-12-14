@@ -21,6 +21,7 @@ When NOT to use: finding a bug → `ksync-debugging-playbook`; whether code is d
 |---|---|
 | **main must always boot on a Pi.** | The fleet updates via web-UI "Update & Reboot" = `git pull` main + reboot. A broken main bricks the update path itself; recovery is SSH per device. |
 | **Never commit a device `ksync.ini`.** | Tracked copies collide with each device's untracked local file and abort `git pull` fleet-wide. Gitignored in ebb773a. Repo mirrors (`ksync.ini`, `ksync_collaborator.ini`) stay untracked reference copies. |
+| **Never commit `schedule.json`.** | Same collision: the timeline editor writes it on the leader, so a tracked copy blocks `git pull` as soon as both sides change. Untracked and gitignored 2026-12-14, before it bit. Examples live in `examples/`. |
 | **Every config key goes in `CONFIG_ROLE_KEYS` or it is silently deleted on any web-UI save.** | enable_deviation_log was stripped this way — the project lost its primary instrument without an error anywhere (dafdb91). |
 | **Every port-5006 handler must filter `_message_targets_this_device`.** | The leader once applied a broadcast config_update addressed to a collaborator, overwrote its own identity, and restarted as a second collaborator (b4e153c). |
 | **`sync_mode` ships consistent; mode-mismatch is a bug even though it now degrades gracefully.** | pi4-netclock/pi5-udp sat 0.96 s off with 14,000 futile realigns before the fallback existed (5570b2d). |

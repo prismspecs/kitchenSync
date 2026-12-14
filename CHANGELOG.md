@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### New Leaders Start With No Cues (2026-12-14)
+
+- `schedule.json` is no longer in git. It held 30 MIDI test cues that every leader would have sent to a plugged-in MIDI box, now that MIDI needs no switch. They are kept as `examples/relay_test_schedule.json`.
+- Each leader owns its timeline, like its `ksync.ini`. The editor writes that file, so a tracked copy would have blocked `git pull`, and with it the Update button, after the first saved timeline.
+- Updating removes the file from a leader that never changed it. A leader whose copy was edited by hand must keep it aside once: `mv schedule.json mine.json`, `git checkout schedule.json`, `git pull`, `mv mine.json schedule.json`.
+
 ### The Timeline Editor and a Live Playhead (2026-12-14)
 
 - **New editor**, from design draft C: one line across the page with the cues on it, the picture at that moment, and an always visible row for each thing the cues control, with a bar from "on" to "off". It replaces the 2026-12-13 editor and keeps its interactions. New: MIDI cues can be edited too, undo, adding a cue while the show runs, and "Saved" appears only once the leader has confirmed the timeline. Controls: `docs/MIDI_CONTROL.md`.

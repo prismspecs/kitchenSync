@@ -117,7 +117,7 @@ the X root window. The video window covers it; nothing has to show or hide it.
 5. Every config key is in `CONFIG_ROLE_KEYS` (else silently stripped on save).
 6. Every 5006 handler filters `_message_targets_this_device` when a target is present.
 7. Netclock join requires a leader-provided SETTLED base_time (re-read per broadcast).
-8. Never commit a device `ksync.ini` (gitignored; collision bricks `git pull`).
+8. Never commit a device `ksync.ini` or `schedule.json` (gitignored; collision bricks `git pull`).
 9. USB-stick provisioning (ksync.ini at USB root) keeps working.
 10. File names from the network pass `is_plain_filename`, and the web server serves only
    `templates/static` and the media inventory. It has no login.

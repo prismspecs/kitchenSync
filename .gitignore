@@ -132,6 +132,8 @@ dmypy.json
 # KitchenSync specific
 logs/
 *.log
+# Each leader owns its timeline. A tracked copy would block git pull.
+/schedule.json
 schedule.json.bak
 config.ini.bak
 *.tmp
