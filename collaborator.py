@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).parent / "src"))
 from config.manager import ConfigManager
 from video import get_video_driver
 from video.drivers.gst_driver import get_pi_model
-from video.file_manager import VideoFileManager
+from video.file_manager import VideoFileManager, is_plain_filename
 from networking.communication import CommandListener, SyncReceiver
 from networking.wifi_manager import handle_wifi_provision, start_collaborator_network_watchdog
 from core import SystemState, get_ntp_status
@@ -324,7 +324,7 @@ class CollaboratorPi:
             return
 
         updates = msg.get("updates", {})
-        log_info(f"Applying config updates: {updates}", component="collaborator")
+        log_info(f"Applying config updates: {sorted(updates)}", component="collaborator")
         
         # Save to ksync.ini (Universal)
         self.config.clean_and_save_config("ksync.ini", updates, role=self.config.role_name())
@@ -401,7 +401,7 @@ class CollaboratorPi:
             return
         filename = msg.get("filename")
         source_url = msg.get("source_url")
-        if not filename or not source_url:
+        if not is_plain_filename(filename) or not source_url:
             return
 
         def download_task():

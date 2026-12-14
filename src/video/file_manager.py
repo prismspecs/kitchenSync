@@ -17,6 +17,16 @@ from typing import Optional, List
 from core.logger import log_info, log_warning, log_error
 
 
+def is_plain_filename(filename: object) -> bool:
+    """True for a bare file name. Names arrive from the network, and one like
+    "../ksync.ini" would otherwise read, overwrite or delete outside media/."""
+    return (
+        isinstance(filename, str)
+        and filename not in ("", ".", "..")
+        and not any(char in filename for char in "/\\\0")
+    )
+
+
 class VideoFileManager:
     """Manages video file discovery, selection, and local caching"""
 
@@ -580,6 +590,9 @@ class VideoFileManager:
 
     def delete_video(self, filename: str) -> bool:
         """Delete a video file by name from any discovered location"""
+        if not is_plain_filename(filename):
+            log_warning(f"Refused to delete '{filename}': not a plain filename", "video")
+            return False
         deleted = False
         # Search all possible locations
         locations = self._get_usb_mount_points() + self.fallback_sources
