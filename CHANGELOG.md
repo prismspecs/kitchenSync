@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed: Sound on a Mini PC (2026-12-15)
+
+- **A mini PC never played sound.** With no sound server, GStreamer's automatic choice opens the first device of the first sound card, which on an AMD mini PC does not exist (its HDMI outputs are devices 3, 7, 8 and 9). "Sound comes out of" was saved but nothing read it. The player now asks each HDMI output which monitor hangs on it (the ELD the monitor sends back) and plays the main video's sound on the main display's HDMI. "Headphone" picks the analog jack. If none is found, it does what it did before. A Raspberry Pi is not touched. New: `src/video/audio_output.py`.
+
 ### Fixed: Sync Ticks on a Network Without Internet (2026-12-15)
 
 - **The leader found its broadcast address by asking for a route to 8.8.8.8** and guessed a /24 network from it. On a network with no internet, such as the leader's own hotspot, there is no such route, and it fell back to 255.255.255.255. It now reads the subnet's own broadcast address from `ip`, right for any netmask; the route only chooses between two networks (WiFi and cable). Brought over from the `fix-offline-lan-ip` branch (January 2026), which never reached `main`.

@@ -164,6 +164,35 @@ class GstDriver(VideoDriver):
     def _software_decoder_names(self):
         return ["avdec_h264", "avdec_h265"]
 
+    def _set_pc_audio_sink(self):
+        """On a PC there is no sound server, so name the ALSA device the setting asks for.
+        Sound must never stop the picture: any failure keeps the default sink."""
+        try:
+            from video.audio_output import pick_alsa_device
+            model = None
+            try:
+                from ui.displays import read_outputs, main_output
+                outputs = read_outputs(with_names=True)
+                films = self.config.display_films if self.config else {}
+                main = main_output(outputs, films) or next((o for o in outputs if o.lit), None)
+                model = getattr(main, "model", None)
+            except Exception:
+                pass
+            setting = getattr(self.config, "audio_output", "hdmi") if self.config else "hdmi"
+            device = pick_alsa_device(setting, model)
+            if not device:
+                log_warning(f"Gst: No sound device found for '{setting}', using the default")
+                return
+            sink = Gst.ElementFactory.make("alsasink", "audioalsasink")
+            if not sink:
+                log_warning("Gst: alsasink is missing, using the default sound sink")
+                return
+            sink.set_property("device", device)
+            self.pipeline.set_property("audio-sink", sink)
+            log_info(f"Gst: Sound to {device} ({model or setting})")
+        except Exception as e:
+            log_warning(f"Gst: Could not choose the sound device: {e}")
+
     def _reprioritize_decoders(self):
         """Prefer hardware decoders and sinks over software when both exist.
         
@@ -494,6 +523,8 @@ class GstDriver(VideoDriver):
             # On Pi, sometimes playbin fails if the default audio sink is busy or missing.
             # Using autoaudiosink is generally safe, but we can be explicit.
             log_info("Gst: Audio output enabled")
+            if "raspberry pi" not in get_pi_model().lower():
+                self._set_pc_audio_sink()
 
         sink, sink_name = self._create_video_sink()
         if sink:
