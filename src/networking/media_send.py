@@ -1,11 +1,11 @@
 """Send one of this device's videos to the controller, which asked for it."""
 import http.client
 import os
-import threading
 from typing import Optional
 from urllib.parse import urlsplit
 
-from core.logger import log_warning
+from core.logger import log_info, log_warning
+from networking.transfers import start_once
 from video.file_manager import is_film_name
 
 CHUNK_BYTES = 1024 * 1024
@@ -67,4 +67,5 @@ def handle_send_request(video_manager, msg: dict, component: str) -> None:
         except Exception as exc:
             log_warning(f"Sending {filename} failed: {exc}", component=component)
 
-    threading.Thread(target=run, daemon=True).start()
+    if not start_once(f"send:{filename}", run):
+        log_info(f"Already sending {filename}; the repeated request is ignored", component=component)

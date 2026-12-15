@@ -25,6 +25,7 @@ from video.drivers.gst_driver import get_pi_model
 from video.file_manager import VideoFileManager, is_film_name
 from networking.communication import CommandListener, SyncReceiver
 from networking.media_send import handle_send_request
+from networking.transfers import start_once
 from networking.wifi_manager import handle_wifi_provision, start_collaborator_network_watchdog
 from core import SystemState, get_ntp_status
 from core.logger import log_info, log_error, log_warning, enable_system_logging
@@ -516,7 +517,8 @@ class CollaboratorPi:
                 log_error(f"Download failed: {e}", component="collaborator")
                 self._send_transfer_progress(filename, "error", leader_ip, error=str(e))
 
-        threading.Thread(target=download_task, daemon=True).start()
+        if not start_once(f"fetch:{filename}", download_task):
+            log_info(f"Already fetching {filename}; the repeated request is ignored", component="collaborator")
 
     def _handle_sync(self, leader_time: float, received_at: float, leader_id: str = "unknown", sent_at: float = None, source: str = "media", position_read_time: float = None, leader_ip: str = None) -> None:
         if self.active_leader_id is None:

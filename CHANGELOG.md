@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed: A Video Sent to a Screen Arrived Scrambled (2026-12-15)
+
+- **Every screen fetched a sent video twice at once.** The controller sends each command twice, straight to the screen and as a broadcast, and neither the leader nor a collaborator ignored the repeat. When the second download started after the first had written something, it asked only for the rest and appended it while the first kept writing: two videos sent to the mini PC came out 0.6 MB and 140 MB too long and would not play right. Whether it happened was down to timing; a Pi got lucky the same afternoon. A screen now fetches a file once and drops a repeat that arrives while it runs. The same holds for "Copy it from <screen>", whose repeat the controller refused but which still read the file twice.
+- Code: `src/networking/transfers.py` (new), `leader.py`, `collaborator.py`, `src/networking/media_send.py`. Tests: `tests/test_transfers.py`.
+
 ### USB DMX (ENTTEC DMX USB Pro) (2026-12-15)
 
 - **kSync now drives a plugged-in USB DMX box** (ENTTEC DMX USB Pro / DMXking ultraDMX protocol over `/dev/serial/by-id/`) alongside Art-Net on the network. Cues with an empty box address on universe 0 write ENTTEC Pro DMX frames at 57600 baud (repeating every second and at 40 Hz during fades), while cues naming an IP address or another universe stay on Art-Net only.

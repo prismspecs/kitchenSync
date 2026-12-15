@@ -74,7 +74,7 @@ Port 5006 (CommandManager/CommandListener, JSON datagrams):
 | config_reset | UI → device | defaults + restart |
 | file_list_request / file_list_response | UI ↔ device | media inventory (leader registered since dafdb91) |
 | file_delete_request | UI → device | delete + fresh list |
-| file_upload_notify | UI → device | {filename, source_url} → device pulls over HTTP (two-hop) |
+| file_upload_notify | UI → device | {filename, source_url} → device pulls over HTTP (two-hop). Arrives twice (direct + broadcast): `networking.transfers.start_once` keys the download by file name and drops the repeat, else the second resumes with Range and appends while the first writes (a scrambled file, 2026-12-15). `file_send_request` goes through the same guard |
 | file_send_request | UI → device | {filename, target_url}: the "Copy it from <screen>" button. The device finds the file by exact name in its own `list_videos()` and PUTs it to the signed `target_url` (`src/networking/media_send.py`), so nothing arbitrary is sent. Older devices ignore it, and the job fails after 30 s |
 | schedule_request / schedule_state | UI ↔ leader | UI reads the active validated cue list and leader OSC capability |
 | schedule_update / schedule_update_result | UI → leader | controller stores a ≤250-cue / 24 KiB draft; leader pulls it over HTTP, validates, atomically saves, and applies it on next Play. Carries `request_id` |

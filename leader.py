@@ -31,6 +31,7 @@ from video.drivers.gst_driver import get_pi_model
 from video.file_manager import VideoFileManager, is_film_name
 from networking.communication import SyncBroadcaster, CommandManager
 from networking.media_send import handle_send_request
+from networking.transfers import start_once
 from networking.wifi_manager import WifiManager, start_leader_network_watchdog
 from networking.captive_portal import CaptivePortalServer, WifiProvisioner
 from core.schedule import LAYER_PROTOCOLS, Schedule, ScheduleError, validate_schedule, validate_schedule_cues
@@ -703,7 +704,8 @@ class LeaderPi:
                 log_error(f"Upload download failed: {exc}", component="leader")
                 self._send_transfer_progress(safe_name, "error", host, error=str(exc))
 
-        threading.Thread(target=download_task, daemon=True).start()
+        if not start_once(f"fetch:{safe_name}", download_task):
+            log_info(f"Already fetching {safe_name}; the repeated request is ignored", component="leader")
 
     def _schedule_write_path(self) -> Path:
         """Return the configured, local JSON schedule path or reject unsafe sources."""
