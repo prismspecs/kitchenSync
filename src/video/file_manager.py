@@ -85,7 +85,9 @@ class VideoFileManager:
 
         self._cached_video_list = []
         self._last_scan_time = 0.0
-        self._scan_interval = 10.0  # scan at most every 10 seconds
+        self._scan_interval = 10.0  # look for changed folders at most every 10 seconds
+        self._last_check_time = 0.0
+        self._last_fingerprint = None
         self._scan_lock = threading.Lock()
         self._is_scanning = False
 
@@ -513,10 +515,12 @@ class VideoFileManager:
 
         def run_scan():
             try:
+                fingerprint = self._local_fingerprint()
                 video_files = self._perform_scan()
                 with self._scan_lock:
                     self._cached_video_list = video_files
                     self._last_scan_time = time.time()
+                    self._last_fingerprint = fingerprint
             except Exception as e:
                 log_error(f"Background media scan failed: {e}", "video")
             finally:
@@ -528,9 +532,35 @@ class VideoFileManager:
 
     def list_videos(self) -> List[dict]:
         """List all available video files with metadata (non-blocking background cache)"""
+        self._rescan_if_changed()
         self.trigger_background_scan()
         with self._scan_lock:
             return list(self._cached_video_list)
+
+    def _rescan_if_changed(self):
+        """Scan again when a video appeared, went or changed in a local folder
+        since the last scan, for example one copied there by hand. Without this
+        the list stays as it was at startup. Looks at most every _scan_interval."""
+        now = time.time()
+        with self._scan_lock:
+            if self._is_scanning or now - self._last_check_time < self._scan_interval:
+                return
+            self._last_check_time = now
+            last = self._last_fingerprint
+        if self._local_fingerprint() != last:
+            self.trigger_background_scan(force=True)
+
+    def _local_fingerprint(self) -> tuple:
+        """Path, size and time of every video in the local folders: cheap to read."""
+        entries = []
+        for source in self.fallback_sources:
+            for path in self._get_videos_in_directory(source):
+                try:
+                    stats = os.stat(path)
+                except OSError:
+                    continue
+                entries.append((os.path.abspath(path), stats.st_size, stats.st_mtime))
+        return tuple(sorted(set(entries)))
 
     def _perform_scan(self) -> List[dict]:
         """Actual media scanning logic (run in background thread)"""

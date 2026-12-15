@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed: Videos Added After Startup Were Missing (2026-12-15)
+
+- **The list of videos was read once, at startup**, and again only after an upload or a conversion. A video copied into `media/` by other means stayed unknown, so the timeline said "No picture: this computer has no copy of the video" while it had one. The list now looks at the media folders every 10 seconds and reads them again when a video arrived, went or changed.
+
 ### Fixed: Sound on a Mini PC (2026-12-15)
 
 - **A mini PC never played sound.** With no sound server, GStreamer's automatic choice opens the first device of the first sound card, which on an AMD mini PC does not exist (its HDMI outputs are devices 3, 7, 8 and 9). "Sound comes out of" was saved but nothing read it. The player now asks each HDMI output which monitor hangs on it (the ELD the monitor sends back) and plays the main video's sound on the main display's HDMI. "Headphone" picks the analog jack. If none is found, it does what it did before. A Raspberry Pi is not touched. New: `src/video/audio_output.py`.
