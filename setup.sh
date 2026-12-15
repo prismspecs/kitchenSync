@@ -31,8 +31,8 @@ if [ "$PLATFORM" = pc ]; then
     # [PC] Raspberry Pi OS ships these; a minimal Debian install doesn't.
     #  - GStreamer GL/X/ALSA plugins + Mesa GL: glimagesink, xvimagesink, HDMI audio
     #  - mesa-va-drivers + vainfo: hardware decode (vah264dec / vah265dec)
-    #  - NetworkManager stack (+ polkitd for its permissions, iptables for the
-    #    captive-portal redirect): WiFi provisioning and the leader hotspot;
+    #  - NetworkManager stack (+ polkitd for its permissions): WiFi
+    #    provisioning and the leader hotspot;
     #    iw shows whether the WiFi chip supports AP (hotspot) mode
     #  - avahi-daemon: reach the node as <hostname>.local, like the Pis
     #  - python3-venv: the .venv below; ffmpeg: media conversion and ffprobe
@@ -40,7 +40,7 @@ if [ "$PLATFORM" = pc ]; then
     PC_PACKAGES=(
         gstreamer1.0-gl gstreamer1.0-x gstreamer1.0-alsa libgl1-mesa-dri
         mesa-va-drivers vainfo
-        network-manager wpasupplicant dnsmasq-base iptables rfkill polkitd iw
+        network-manager wpasupplicant dnsmasq-base rfkill polkitd iw
         avahi-daemon python3-venv ffmpeg plymouth
     )
     if [ "$HAS_AMD_GPU" = yes ]; then
@@ -56,12 +56,14 @@ if [ "$PLATFORM" = pc ]; then
     fi
 fi
 
+# iptables: the hotspot's captive-portal redirect (step 8), on every platform;
+# Raspberry Pi OS 13 does not ship it.
 sudo apt install -y --no-install-recommends \
     xserver-xorg xinit openbox x11-xserver-utils xserver-xorg-legacy \
     gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
     gstreamer1.0-plugins-bad gstreamer1.0-libav \
     gstreamer1.0-tools python3-gst-1.0 gir1.2-gst-plugins-base-1.0 \
-    unclutter wmctrl v4l-utils "${PC_PACKAGES[@]}"
+    unclutter wmctrl v4l-utils iptables "${PC_PACKAGES[@]}"
 
 # 2. X Server Permissions & Legacy Mode
 echo "Configuring X Server permissions..."

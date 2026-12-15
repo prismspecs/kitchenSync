@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed: setup.sh Installs iptables on a Pi Too (2026-12-15)
+
+- **A Pi leader's hotspot never sent phones to the setup page.** The redirect (port 80 to the portal on 8081) is an `iptables` rule that `setup.sh` writes on every platform, but it installed `iptables` only on PCs, and Raspberry Pi OS 13 does not ship it. Found on `ks-pi-2457`, a Pi 4 on Raspberry Pi OS 13. `iptables` is now in the common package list.
+
 ### Fixed: Dropping a Video on a Screen's Page (2026-12-15)
 
 - **Dropping a video on "Drop a video here" did nothing**, and had never worked: the page looked for the screen's name on the wrong attribute, found none, and stopped without a word. "Choose a file" was not affected. One line in `static/js/app.js`.

@@ -47,8 +47,8 @@ Same `setup.sh`, on minimal Debian 13 (no desktop, root password blank so the
 user gets sudo). Full steps: `docs/INSTALLATION.md` → "Mini PC (x86) with Debian 13".
 The script detects `PLATFORM=pc` (no "Raspberry Pi" in `/proc/device-tree/model`) and
 runs the `[PC]` steps:
-- extra apt packages (VA-API, GStreamer GL/X/ALSA, NetworkManager + polkitd +
-  iptables, avahi, ffmpeg; amdgpu DDX + firmware on AMD);
+- extra apt packages (VA-API, GStreamer GL/X/ALSA, NetworkManager + polkitd,
+  avahi, ffmpeg; amdgpu DDX + firmware on AMD);
 - AMD `TearFree` and no screen blanking (`xorg.conf.d/20-amdgpu.conf`, `10-ksync-noblank.conf`);
 - a polkit rule letting `netdev` drive NetworkManager without a session;
 - USB auto-mount at `/media/usb-<name>` (udev rule → `/usr/local/sbin/ksync-usb-mount`
