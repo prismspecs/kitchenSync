@@ -30,6 +30,7 @@ from video.driver import PlayerState
 from video.drivers.gst_driver import get_pi_model
 from video.file_manager import VideoFileManager, is_film_name
 from networking.communication import SyncBroadcaster, CommandManager
+from networking.media_send import handle_send_request
 from networking.wifi_manager import WifiManager, start_leader_network_watchdog
 from networking.captive_portal import CaptivePortalServer, WifiProvisioner
 from core.schedule import LAYER_PROTOCOLS, Schedule, ScheduleError, validate_schedule, validate_schedule_cues
@@ -151,6 +152,7 @@ class LeaderPi:
         self.command_manager.register_handler("file_list_request", lambda msg, addr: self._handle_file_list_request(msg, addr))
         self.command_manager.register_handler("file_delete_request", lambda msg, addr: self._handle_file_delete_request(msg, addr))
         self.command_manager.register_handler("file_upload_notify", lambda msg, addr: self._handle_file_upload_notify(msg, addr))
+        self.command_manager.register_handler("file_send_request", lambda msg, addr: self._handle_file_send_request(msg))
         self.command_manager.register_handler("schedule_request", lambda msg, addr: self._handle_schedule_request(msg, addr))
         self.command_manager.register_handler("schedule_update", lambda msg, addr: self._handle_schedule_update(msg, addr))
         self.command_manager.register_handler("schedule_test", lambda msg, addr: self._handle_schedule_test(msg, addr))
@@ -613,6 +615,11 @@ class LeaderPi:
             "total": total,
             "error": error,
         }, host)
+
+    def _handle_file_send_request(self, msg: dict) -> None:
+        """Send one of our videos to the controller, which asked for it."""
+        if self._message_targets_this_device(msg):
+            handle_send_request(self.video_manager, msg, "leader")
 
     def _handle_file_upload_notify(self, msg: dict, addr: tuple) -> None:
         """Pull a new media file from the remote controller over HTTP.

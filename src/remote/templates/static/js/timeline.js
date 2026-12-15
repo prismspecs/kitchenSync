@@ -691,7 +691,8 @@ const Timeline = (() => {
                             <video data-tl-video muted loop playsinline preload="auto" tabindex="-1"
                                    poster="${esc(thumbnailUrl(screen()))}"
                                    src="/api/media/download?filename=${encodeURIComponent(file.name)}"></video>
-                        ` : '<p>No picture: this computer has no copy of the video.</p>'}
+                        ` : `<div class="tl-nopicture"><p>No picture: this computer has no copy of the video.</p>
+                            ${copyOfferHtml(screen()?.video_file, screen())}</div>`}
                         <div class="tl-picture-controls">
                             <button class="btn" type="button" data-tl="preview" ${file ? '' : 'hidden'}></button>
                             <button class="btn" type="button" data-tl="follow" hidden>Back to the show</button>
@@ -1147,6 +1148,7 @@ const Timeline = (() => {
         }
         refreshForm();
         refreshStatus();
+        refreshCopyOffers(view);
         drawDrift();
     }
 

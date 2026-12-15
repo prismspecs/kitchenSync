@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Copy a Video From a Screen to This Computer (2026-12-15)
+
+- **"No picture" and "No preview" now have a button, "Copy it from <screen>".** It asks a screen that has the video to send it to this computer's media folder, and the page shows "Copying from <screen>: 42%". It is a button and not automatic because videos are 400-600 MB and this computer's disk may be nearly full: it refuses, in words, when less than the video plus 1 GB is free, when this computer already has it, or when a copy is already running.
+- The screen sends the file with `file_send_request` (new UDP command, `src/networking/media_send.py`, handled in `leader.py` and `collaborator.py`, which only send a video found by exact name in their own list). The controller takes it at `PUT /api/media/receive`, open only to a signed 12 h link and only while a copy of that name is waiting. It writes `.<name>.part` and renames it when every byte arrived; a short copy leaves nothing behind. A screen that never starts (an older kSync) turns into an error after 30 s. `/api/state` has a new `fetch_jobs`.
+- Code: `src/remote/controller.py`, `src/networking/media_send.py`, `leader.py`, `collaborator.py`, `static/js/app.js`, `timeline.js`, `app.css`, `timeline.css`. Tests: `tests/test_media_fetch.py`.
+
 ### Fixed: Videos Added After Startup Were Missing (2026-12-15)
 
 - **The list of videos was read once, at startup**, and again only after an upload or a conversion. A video copied into `media/` by other means stayed unknown, so the timeline said "No picture: this computer has no copy of the video" while it had one. The list now looks at the media folders every 10 seconds and reads them again when a video arrived, went or changed.

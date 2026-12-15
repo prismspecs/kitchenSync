@@ -75,6 +75,7 @@ Port 5006 (CommandManager/CommandListener, JSON datagrams):
 | file_list_request / file_list_response | UI ↔ device | media inventory (leader registered since dafdb91) |
 | file_delete_request | UI → device | delete + fresh list |
 | file_upload_notify | UI → device | {filename, source_url} → device pulls over HTTP (two-hop) |
+| file_send_request | UI → device | {filename, target_url}: the "Copy it from <screen>" button. The device finds the file by exact name in its own `list_videos()` and PUTs it to the signed `target_url` (`src/networking/media_send.py`), so nothing arbitrary is sent. Older devices ignore it, and the job fails after 30 s |
 | schedule_request / schedule_state | UI ↔ leader | UI reads the active validated cue list and leader OSC capability |
 | schedule_update / schedule_update_result | UI → leader | controller stores a ≤250-cue / 24 KiB draft; leader pulls it over HTTP, validates, atomically saves, and applies it on next Play. Carries `request_id` |
 | schedule_test / schedule_test_result | UI → leader | audition one validated OSC cue without changing playback or the saved schedule. Carries `request_id`: `send_command` sends directly AND by broadcast, so every command arrives twice, and a leader must act once |
@@ -82,6 +83,14 @@ Port 5006 (CommandManager/CommandListener, JSON datagrams):
 | device_update | UI → device | git pull + reboot |
 | reset_seeks | UI → collab | zero hard-seek counter |
 | remote_start / remote_stop / remote_seek / remote_set | UI → leader | delegated transport control. `remote_start` starts over if the leader is running but no video is playing |
+
+## Web endpoints for copying a video here
+
+`POST /api/media/fetch {device_id, filename}` refuses with a sentence (not a film name, already here, that screen
+does not list it, already running, less than size + 1 GiB free), else records `fetch_jobs[filename]` and sends
+`file_send_request`. `PUT /api/media/receive?filename=` is open to a signed link (`LINKED_PATHS`) AND needs a job in
+"waiting"; it streams to `.<name>.part` and renames when every byte arrived. `/api/state` has top-level `fetch_jobs`
+(waiting, copying, done, error; finished ones go after 10 min). The page: `copyOfferHtml` in `app.js`.
 
 ## Key data flows
 

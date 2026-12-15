@@ -24,6 +24,7 @@ from video import get_video_driver
 from video.drivers.gst_driver import get_pi_model
 from video.file_manager import VideoFileManager, is_film_name
 from networking.communication import CommandListener, SyncReceiver
+from networking.media_send import handle_send_request
 from networking.wifi_manager import handle_wifi_provision, start_collaborator_network_watchdog
 from core import SystemState, get_ntp_status
 from core.logger import log_info, log_error, log_warning, enable_system_logging
@@ -264,6 +265,8 @@ class CollaboratorPi:
             self._handle_file_delete_request(msg, addr)
         elif cmd_type == "file_upload_notify":
             self._handle_file_upload_notify(msg, addr)
+        elif cmd_type == "file_send_request":
+            self._handle_file_send_request(msg)
         elif cmd_type == "reset_seeks":
             self.hard_seek_count = 0
             log_info("Sync: Hard seek counter reset manually via command.", component="collaborator")
@@ -398,6 +401,11 @@ class CollaboratorPi:
             "total": total,
             "error": error,
         }, host=host)
+
+    def _handle_file_send_request(self, msg: dict) -> None:
+        """Send one of our videos to the controller, which asked for it."""
+        if self._message_targets_this_device(msg):
+            handle_send_request(self.video_manager, msg, "collaborator")
 
     def _handle_file_upload_notify(self, msg: dict, addr: tuple) -> None:
         if not self._message_targets_this_device(msg):

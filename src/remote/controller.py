@@ -60,7 +60,7 @@ sync_broadcaster.leader_id = LOCAL_LEADER_ID
 login = Login(Path(".ksync_login"))
 SESSION_COOKIE = "ksync_session"
 # A screen can open these with the link it was sent, see Login.link.
-LINKED_PATHS = {"/api/media/download", "/api/schedule/download"}
+LINKED_PATHS = {"/api/media/download", "/api/schedule/download", "/api/media/receive"}
 MAX_JSON_BYTES = 1024 * 1024
 
 # The browser never receives these. A save that sends the mask back means
@@ -77,6 +77,37 @@ log_events: Dict[str, threading.Event] = {}
 
 # Media state cache
 media_snapshots: Dict[str, List[Dict[str, Any]]] = {}
+
+# Videos copied from a screen to this computer, by file name: {device_id,
+# status waiting|copying|done|error, bytes, total, error, started, finished}.
+fetch_jobs: Dict[str, Dict[str, Any]] = {}
+fetch_lock = threading.Lock()
+FETCH_WAIT_SECONDS = 30
+FETCH_KEEP_SECONDS = 600
+FETCH_SPARE_BYTES = 1024 ** 3
+FETCH_CHUNK = 1024 * 1024
+FETCH_STALL_SECONDS = 60
+
+
+def _megabytes(count: float) -> str:
+    return f"{count / 1_000_000:.0f} MB"
+
+
+def fetch_jobs_now() -> Dict[str, Dict[str, Any]]:
+    """A copy of the jobs. Sorts out the ones that waited too long for a
+    screen to start, and forgets old finished ones."""
+    now = time.time()
+    with fetch_lock:
+        for name, job in list(fetch_jobs.items()):
+            if job["status"] == "waiting" and now - job["started"] > FETCH_WAIT_SECONDS:
+                job.update(
+                    status="error", finished=now,
+                    error=f"{job['device_id']} did not send it. It may run an older kSync.",
+                )
+            elif job["status"] in ("done", "error") and now - job.get("finished", now) > FETCH_KEEP_SECONDS:
+                del fetch_jobs[name]
+        return {name: dict(job) for name, job in fetch_jobs.items()}
+
 
 # Leader schedule state. Drafts live in ignored media storage so the web UI can
 # serve them to the leader over HTTP instead of fragmenting a large schedule in UDP.
@@ -934,6 +965,7 @@ def build_ui_state() -> Dict[str, Any]:
         "page_version": page_version(),
         "devices": devices,
         "leader_media": video_manager.list_videos(),
+        "fetch_jobs": fetch_jobs_now(),
         "renamed": {old: new for old, (new, _when) in list(recent_renames.items())},
     }
 
@@ -1043,6 +1075,8 @@ class RemoteHandler(BaseHTTPRequestHandler):
             if path in ("/", "/classic"):
                 self._send_page("login.html", status=401)
                 return False
+        if self.command == "PUT" and path in LINKED_PATHS and login.is_link(self.path):
+            return True
         if self.command == "POST" and path == "/api/login":
             return True
         self._send_json({"status": "error", "message": "Log in first"}, status=401)
@@ -1317,6 +1351,134 @@ class RemoteHandler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         if self._may_enter():
             self._delete()
+
+    def do_PUT(self):
+        if self._may_enter():
+            self._put()
+
+    def _put(self):
+        parsed_path = urlparse(self.path)
+        if parsed_path.path == "/api/media/receive":
+            self._handle_receive(parse_qs(parsed_path.query).get("filename", [""])[0])
+            return
+        self.send_error(404)
+
+    def _handle_receive(self, filename: str) -> None:
+        """A screen sends a video this computer asked it for."""
+        with fetch_lock:
+            job = fetch_jobs.get(filename)
+            allowed = is_film_name(filename) and job is not None and job["status"] == "waiting"
+            if allowed:
+                job["status"] = "copying"
+        if not allowed:
+            self._send_json({"status": "error", "message": "Nothing is waiting for this video"}, status=403)
+            return
+        try:
+            total = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            total = -1
+        if total <= 0:
+            self._finish_fetch(filename, "The screen did not say how big the video is.")
+            self._send_json({"status": "error", "message": "Content-Length required"}, status=411)
+            return
+        with fetch_lock:
+            job["total"] = total
+        # A screen that loses its power mid-copy must not hold the job forever.
+        self.connection.settimeout(FETCH_STALL_SECONDS)
+        folder = Path(video_manager.get_primary_video_dir())
+        part = folder / f".{filename}.part"
+        error = ""
+        try:
+            remaining = total
+            with open(part, "wb") as handle:
+                while remaining > 0:
+                    block = self.rfile.read(min(FETCH_CHUNK, remaining))
+                    if not block:
+                        break
+                    handle.write(block)
+                    remaining -= len(block)
+                    with fetch_lock:
+                        job["bytes"] += len(block)
+            if remaining > 0:
+                error = "The copy stopped before the end. Try again."
+            else:
+                os.replace(part, folder / filename)
+        except socket.timeout:
+            error = "The screen stopped sending. Try again."
+        except OSError as exc:
+            log_warning(f"Copy of {filename} failed: {exc}", component="remote")
+            error = "This computer could not save the video. Its disk may be full."
+        if error:
+            try:
+                part.unlink()
+            except OSError:
+                pass
+        self._finish_fetch(filename, error)
+        if error:
+            self._send_json({"status": "error", "message": error}, status=500)
+        else:
+            video_manager.trigger_background_scan(force=True)
+            self._send_json({"status": "ok"})
+
+    def _finish_fetch(self, filename: str, error: str) -> None:
+        with fetch_lock:
+            job = fetch_jobs.get(filename)
+            if job:
+                job.update(status="error" if error else "done", error=error, finished=time.time())
+
+    def _handle_fetch(self, payload: Dict[str, Any]) -> None:
+        """Ask a screen to send this computer one of its videos."""
+        device_id, filename = payload.get("device_id"), payload.get("filename")
+
+        def refuse(message: str, status: int = 422) -> None:
+            self._send_json({"status": "error", "message": message}, status=status)
+
+        if not isinstance(device_id, str) or not device_id or device_id == LOCAL_LEADER_ID:
+            refuse("Choose a screen to copy it from", 400)
+            return
+        if not is_film_name(filename):
+            refuse("That is not the name of a video", 400)
+            return
+        if _find_media_path(filename):
+            refuse("This computer already has it")
+            return
+        listed = next((item for item in media_snapshots.get(device_id) or [] if item.get("name") == filename), None)
+        if listed is None:
+            refuse(f"{device_id} does not have that video")
+            return
+        with fetch_lock:
+            job = fetch_jobs.get(filename)
+            if job and job["status"] in ("waiting", "copying"):
+                refuse("It is already being copied")
+                return
+        size = int(listed.get("size") or 0)
+        folder = video_manager.get_primary_video_dir()
+        free = shutil.disk_usage(folder).free
+        if free < size + FETCH_SPARE_BYTES:
+            refuse(
+                f"Not enough space on this computer: it needs {_megabytes(size)} "
+                f"and has {_megabytes(free)} free."
+            )
+            return
+        url = _link_for_device(device_id, "/api/media/receive", filename=filename)
+        if not url:
+            refuse("This computer cannot find its way to that screen")
+            return
+        with fetch_lock:
+            fetch_jobs[filename] = {
+                "device_id": device_id, "status": "waiting", "bytes": 0,
+                "total": size, "error": "", "started": time.time(),
+            }
+        command_manager.send_command(
+            {
+                "type": "file_send_request",
+                "filename": filename,
+                "target_url": url,
+                "target_device_id": device_id,
+            },
+            target_pi=device_id,
+        )
+        self._send_json({"status": "requested"}, status=202)
 
     def _get(self):
         parsed_path = urlparse(self.path)
@@ -1640,6 +1802,10 @@ class RemoteHandler(BaseHTTPRequestHandler):
                 command, answer, seconds = {"type": "blink_bulb", "mac": mac}, "bulb_blinked", 5.0
             command["request_id"] = uuid.uuid4().hex
             self._answer_from_leader(ask_leader(device_id, command, answer, seconds))
+            return
+
+        if action == "api/media/fetch":
+            self._handle_fetch(payload)
             return
 
         if action == "api/media/sync":

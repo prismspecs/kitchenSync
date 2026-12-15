@@ -84,6 +84,8 @@ References they chose, and what they liked in each:
 | 2026-12-14 | Simple speaks in words, Advanced adds the numbers. Advanced adds; it does not move things | Agent |
 | 2026-12-15 | Every screen name starts with `ks-`. One nobody named is `ks-pc-dd99` or `ks-pi-…`: the kind of computer and four characters of its hardware. Existing names, hand-typed ones too, become that default | Owner |
 | 2026-12-15 | In the settings "ks-" stands fixed in front of the Name field, so no name can break the rule. A rename follows the screen: the old tile goes, the page and the unsaved timeline move along | Agent |
+| 2026-12-15 | Where it says "No picture" or "No preview" because this computer has no copy, a button says "Copy it from <screen>" (the size shows in Advanced). Copying shows "Copying from <screen>: 42%". A refusal or failure is a sentence next to the button | Owner asked ("a button that says download it"); Agent chose the wording |
+| 2026-12-15 | A button, not a copy made by itself: videos are 400-600 MB and this computer's disk is nearly full | Owner asked; Agent chose a button over copying by itself, because videos are large |
 
 ## Look
 
@@ -222,6 +224,7 @@ It is wording for visitors, NOT a sync-quality claim; those come from instrument
   position; then the line stays empty rather than showing a guess.
 - Thumbnails and moving pictures exist only for videos this computer has a copy of, and
   that its browser can play. Many browsers on Linux cannot play HEVC: the picture stays still.
+- "Copy it from <screen>" needs that screen online and on a kSync from 2026-12-15 or later. An older one never sends, and after 30 s the page says so. It also needs 1 GB more than the video free on this computer's disk.
 - Two identical TVs on one computer have the same name; only the socket tells them apart.
 - Choosing a video for one display restarts all displays of that computer, for about 5 s.
 - Pictures are this computer's copy of the video, not camera views of the screens.

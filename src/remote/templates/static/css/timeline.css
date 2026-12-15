@@ -142,6 +142,18 @@ body[data-route="schedule"] .view {
     text-align: center;
 }
 
+.tl-nopicture {
+    display: grid;
+    justify-items: center;
+    gap: 12px;
+    padding: 20px;
+    text-align: center;
+}
+
+.tl-nopicture p {
+    padding: 0;
+}
+
 .tl-picture-controls {
     position: absolute;
     left: 12px;

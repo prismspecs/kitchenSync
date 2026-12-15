@@ -290,6 +290,74 @@ function thumbnailUrl(device, filename = device?.video_file) {
     return `/api/thumbnail?filename=${encodeURIComponent(filename)}${suffix}`;
 }
 
+/* Copying a video from a screen to this computer. The button asks the
+   controller, the screen sends the file, and state.fetch_jobs says how far it is.
+   Polls only touch the words, so a focused button is never replaced. */
+const screenLabel = (device) => device?.label || device?.device_id || '';
+const copyRefused = new Map();      // file name -> why the last try was refused
+
+function hasLocalCopy(filename) {
+    return (state?.leader_media || []).some((item) => item.name === filename);
+}
+
+/* The screen itself if it has the video and is on, else any screen that does. */
+function copySource(filename, preferred) {
+    const has = (device) => device?.online && !isLocal(device) && (device.media || []).some((item) => item.name === filename);
+    return has(preferred) ? preferred : (state?.devices || []).find(has) || null;
+}
+
+function copyOffer(filename, preferred) {
+    if (!filename || hasLocalCopy(filename)) return { sig: '', html: '' };
+    const job = state?.fetch_jobs?.[filename];
+    const from = (id) => esc(screenLabel(deviceById(id)) || id);
+    if (job && (job.status === 'waiting' || job.status === 'copying')) {
+        const percent = job.total > 0 ? Math.min(99, Math.floor(job.bytes / job.total * 100)) : 0;
+        const text = `Copying from ${from(job.device_id)}: ${percent}%`;
+        return { sig: text, html: `<span role="status">${text}</span>` };
+    }
+    if (job?.status === 'done') return { sig: 'done', html: '<span role="status">Copied</span>' };
+    const source = copySource(filename, preferred);
+    if (!source) return { sig: '', html: '' };
+    const size = (source.media || []).find((item) => item.name === filename)?.size;
+    const why = copyRefused.get(filename) || (job?.status === 'error' ? job.error : '');
+    const sig = `${source.device_id}|${size}|${why}`;
+    return {
+        sig,
+        html: `${why ? `<span role="alert">${esc(why)}</span>` : ''}
+            <button class="btn" type="button" data-copy-start data-device="${esc(source.device_id)}"
+                    data-file="${esc(filename)}">Copy it from ${esc(screenLabel(source))}${size
+                    ? ` <span class="adv">${Math.round(size / 1e6)} MB</span>` : ''}</button>`,
+    };
+}
+
+function copyOfferHtml(filename, preferred) {
+    const offer = copyOffer(filename, preferred);
+    return `<span class="copy-offer" data-copy-file="${esc(filename || '')}"
+        data-copy-from="${esc(preferred?.device_id || '')}" data-sig="${esc(offer.sig)}">${offer.html}</span>`;
+}
+
+function refreshCopyOffers(root) {
+    root.querySelectorAll('[data-copy-file]').forEach((el) => {
+        const offer = copyOffer(el.dataset.copyFile, deviceById(el.dataset.copyFrom));
+        if (el.dataset.sig === offer.sig) return;
+        el.dataset.sig = offer.sig;
+        el.innerHTML = offer.html;
+    });
+}
+
+async function startCopy(button) {
+    const { device, file } = button.dataset;
+    button.disabled = true;
+    copyRefused.delete(file);
+    try {
+        await postJson('/api/media/fetch', { device_id: device, filename: file });
+        state.fetch_jobs = { ...state.fetch_jobs, [file]: { device_id: device, status: 'waiting', bytes: 0, total: 0 } };
+    } catch (error) {
+        copyRefused.set(file, error.message);
+    }
+    refreshCopyOffers(document);
+}
+
 function targetCodecLabel(device) {
     if (isLocal(device)) return 'No conversion';
     return String(device?.pi_model || '').includes('Raspberry Pi 4') ? 'H.264' : 'H.265';
@@ -654,6 +722,7 @@ function renderGrid() {
         device.pi_model,
         device.video_file,
         mediaEntry(device, device.video_file)?.mtime || '',
+        hasLocalCopy(device.video_file),
         Displays.videos(device),
         device.video_driver,
         device.is_optimized,
@@ -758,7 +827,10 @@ function renderThumbnail(device) {
             ${url ? `<img src="${esc(url)}" alt="" loading="lazy"
                  onerror="this.parentElement.classList.add('is-empty'); this.remove();">` : ''}
             <canvas data-live="${esc(device.device_id)}" data-index="0" hidden></canvas>
-            <span class="thumb-fallback">${device.video_file ? 'No preview: this computer has no copy of the video' : 'No video yet'}</span>
+            <span class="thumb-fallback">
+                ${device.video_file ? 'No preview: this computer has no copy of the video' : 'No video yet'}
+                ${copyOfferHtml(device.video_file, device)}
+            </span>
         </div>
     `;
 }
@@ -767,6 +839,7 @@ function updateCardLive(card, device) {
     card.classList.toggle('is-offline', !device.online);
     card.classList.toggle('is-open', mediaPickerDeviceId === device.device_id);
 
+    refreshCopyOffers(card);
     card.querySelector('[data-card-dot]').className = `dot dot-${statusKey(device)}`;
     card.querySelector('[data-card-status]').textContent = statusLabel(device);
 
@@ -1994,6 +2067,12 @@ async function scanNetwork() {
 }
 
 document.addEventListener('click', (event) => {
+    const copy = event.target.closest('[data-copy-start]');
+    if (copy) {
+        event.stopPropagation();
+        startCopy(copy);
+        return;
+    }
     const tab = event.target.closest('[data-tab]');
     if (tab) {
         switchTab(tab.dataset.tab);
