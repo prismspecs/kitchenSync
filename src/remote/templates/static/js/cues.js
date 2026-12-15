@@ -23,7 +23,7 @@ const Cues = (() => {
         dmx: {
             name: 'DMX',
             connection: { host: '', universe: 0, channel: 1 },
-            help: 'Straight to lamps, dimmers and fog machines, through an Art-Net box on the network.',
+            help: 'Straight to lamps, dimmers and fog machines, through a USB DMX box or Art-Net on the network.',
         },
     };
     PROTOCOLS.wiz = {

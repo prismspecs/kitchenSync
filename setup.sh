@@ -67,7 +67,7 @@ sudo apt install -y --no-install-recommends \
 
 # 2. X Server Permissions & Legacy Mode
 echo "Configuring X Server permissions..."
-sudo usermod -a -G video,render,tty $USER
+sudo usermod -a -G video,render,tty,dialout $USER
 
 # Configure Xwrapper for non-root X
 XWRAPPER="/etc/X11/Xwrapper.config"

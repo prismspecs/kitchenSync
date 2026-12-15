@@ -18,8 +18,8 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from core.schedule import Schedule, ScheduleError, validate_schedule, validate_schedule_cues
 from protocols.cue_scheduler import CueScheduler
-from protocols.midi_handler import MidiScheduler
-from protocols.dmx_handler import DmxOutput, Universe, art_dmx
+from protocols.midi_handler import MidiScheduler, find_serial_port
+from protocols.dmx_handler import DmxOutput, Universe, art_dmx, enttec_pro_dmx, find_usb_dmx_port, usb_dmx_device_paths
 from protocols.osc_handler import OscScheduler
 from protocols.wiz_handler import WizOutput, WizScheduler, blend, kelvin_to_rgb, params_for
 
@@ -151,6 +151,135 @@ class TestDmxOutput(unittest.TestCase):
             self.assertEqual(len(output._universes), 1)
             output.forget_others([])
             self.assertEqual(len(output._universes), 0)
+
+    def test_enttec_pro_frame_matches_the_usb_pro_api(self):
+        self.assertEqual(enttec_pro_dmx(bytes([9, 8])), b"\x7e\x06\x03\x00\x00\x09\x08\xe7")
+        full = enttec_pro_dmx(bytes(512))
+        self.assertEqual(len(full), 518)
+        self.assertEqual(full[:5], b"\x7e\x06\x01\x02\x00")
+        self.assertEqual(full[-1:], b"\xe7")
+
+    def test_usb_dmx_detection_matches_pro_boxes_and_midi_skips_them(self):
+        by_id = [
+            "/dev/serial/by-id/usb-Arduino__www.arduino.cc__0043_5573-if00",
+            "/dev/serial/by-id/usb-ENTTEC_DMX_USB_PRO_EN243943-if00-port0",
+            "/dev/serial/by-id/usb-ENTTEC_Open_DMX_1234-if00-port0",
+        ]
+        real_paths = {
+            by_id[0]: "/dev/ttyACM0",
+            by_id[1]: "/dev/ttyUSB0",
+            by_id[2]: "/dev/ttyUSB2",
+            "/dev/ttyUSB0": "/dev/ttyUSB0",
+            "/dev/ttyUSB1": "/dev/ttyUSB1",
+            "/dev/ttyACM0": "/dev/ttyACM0",
+        }
+        def fake_glob(pattern):
+            return {
+                "/dev/serial/by-id/*": by_id,
+                "/dev/ttyACM*": ["/dev/ttyACM0"],
+                "/dev/ttyUSB*": ["/dev/ttyUSB0", "/dev/ttyUSB1"],
+            }.get(pattern, [])
+
+        with patch("glob.glob", side_effect=fake_glob), \
+                patch("os.path.realpath", side_effect=lambda p: real_paths.get(p, p)):
+            self.assertEqual(find_usb_dmx_port(), by_id[1])
+            self.assertEqual(usb_dmx_device_paths(), {"/dev/ttyUSB0"})
+            self.assertEqual(find_serial_port(), "/dev/ttyACM0")
+
+        with patch("glob.glob", side_effect=lambda p: {
+            "/dev/serial/by-id/*": by_id,
+            "/dev/ttyACM*": [],
+            "/dev/ttyUSB*": ["/dev/ttyUSB0", "/dev/ttyUSB1"],
+        }.get(p, [])), patch("os.path.realpath", side_effect=lambda p: real_paths.get(p, p)):
+            self.assertEqual(find_serial_port(), "/dev/ttyUSB1")
+
+        with patch("glob.glob", side_effect=lambda p: {
+            "/dev/serial/by-id/*": by_id,
+            "/dev/ttyACM*": [],
+            "/dev/ttyUSB*": ["/dev/ttyUSB0"],
+        }.get(p, [])), patch("os.path.realpath", side_effect=lambda p: real_paths.get(p, p)):
+            self.assertIsNone(find_serial_port())
+
+        with patch("glob.glob", return_value=["/dev/serial/by-id/usb-DMXking.com_ultraDMX_Micro_6012-if00-port0"]):
+            self.assertIsNotNone(find_usb_dmx_port())
+
+    def test_usb_dmx_writes_frames_repeats_fades_and_skips_unicast_or_other_universes(self):
+        class FakeSerial:
+            def __init__(self):
+                self.written = []
+                self.closed = False
+
+            def write(self, data):
+                self.written.append(data)
+
+            def close(self):
+                self.closed = True
+
+        opened = []
+
+        def open_serial(port, baud, **kwargs):
+            handle = FakeSerial()
+            opened.append((port, baud, handle))
+            return handle
+
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as box:
+            box.bind(("127.0.0.1", 0))
+            output = DmxOutput(port=box.getsockname()[1], open_serial=open_serial)
+            self.addCleanup(output.close)
+            with patch("protocols.dmx_handler.find_usb_dmx_port", return_value="/dev/serial/by-id/usb-ENTTEC_DMX_USB_PRO_EN243943-if00-port0"):
+                # Unicast or universe != 0 goes to Art-Net only, never USB.
+                self.assertTrue(output.send_cue({"protocol": "dmx", "host": "127.0.0.1", "universe": 0, "channel": 1, "values": [99], "fade": 0}))
+                output.send_cue({"protocol": "dmx", "host": "", "universe": 1, "channel": 1, "values": [88], "fade": 0})
+                self.assertEqual(opened, [])
+
+                # Empty host + universe 0 writes the ENTTEC Pro frame to USB and keeps repeating fades.
+                self.assertTrue(output.send_cue({"protocol": "dmx", "host": "", "universe": 0, "channel": 3, "values": [255, 0, 12], "fade": 0.08}))
+                time.sleep(0.15)
+                self.assertEqual(len(opened), 1)
+                self.assertEqual(opened[0][0], "/dev/serial/by-id/usb-ENTTEC_DMX_USB_PRO_EN243943-if00-port0")
+                self.assertEqual(opened[0][1], 57600)
+                frames = opened[0][2].written
+                self.assertGreaterEqual(len(frames), 2)
+                self.assertEqual(len(frames[-1]), 518)
+                self.assertEqual(frames[-1][5 + 2:5 + 5], bytes([255, 0, 12]))
+            output.close()
+            self.assertTrue(opened[0][2].closed)
+
+    def test_usb_dmx_reports_dialout_permission_and_recovers_after_disconnect(self):
+        handles = []
+
+        def open_perm(port, baud, **kwargs):
+            raise PermissionError(13, "Permission denied", port)
+
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as box:
+            box.bind(("127.0.0.1", 0))
+            output = DmxOutput(port=box.getsockname()[1], open_serial=open_perm)
+            self.addCleanup(output.close)
+            with patch("protocols.dmx_handler.find_usb_dmx_port", return_value="/dev/serial/by-id/usb-ENTTEC_DMX_USB_PRO_EN243943-if00-port0"), \
+                    patch("protocols.dmx_handler.EVERYBODY", "127.0.0.1"):
+                # Even though Art-Net UDP succeeds locally, a broken USB box must report failure.
+                self.assertFalse(output.send_cue({"protocol": "dmx", "host": "", "universe": 0, "channel": 1, "values": [255], "fade": 0}))
+                self.assertIn("dialout", output.last_error)
+
+        def open_flaky(port, baud, **kwargs):
+            handle = MagicMock()
+            if not handles:
+                handle.write.side_effect = OSError("Device disconnected")
+            handles.append(handle)
+            return handle
+
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as box:
+            box.bind(("127.0.0.1", 0))
+            output = DmxOutput(port=box.getsockname()[1], open_serial=open_flaky)
+            self.addCleanup(output.close)
+            with patch("protocols.dmx_handler.find_usb_dmx_port", return_value="/dev/serial/by-id/usb-ENTTEC_DMX_USB_PRO_EN243943-if00-port0"), \
+                    patch("protocols.dmx_handler.EVERYBODY", "127.0.0.1"):
+                cue = {"protocol": "dmx", "host": "", "universe": 0, "channel": 1, "values": [255], "fade": 0}
+                self.assertFalse(output.send_cue(cue))
+                handles[0].close.assert_called()
+                self.assertTrue(output.send_cue(cue))
+                self.assertEqual(len(handles), 2)
+                self.assertEqual(output.last_error, "")
 
 
 class TestWizCues(unittest.TestCase):

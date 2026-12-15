@@ -1512,7 +1512,15 @@ function renderCueOutputs(device) {
                 : `${count(midi.cues)} waiting. Plug in the MIDI box, then press Stop and Play.`;
         }
         rows = [['OSC', oscText], ['MIDI', midiText]];
-        if (dmx) rows.push(['DMX', dmx.cues ? `${count(dmx.cues)}, sent to the Art-Net box on the network as the video plays.` : 'No cues yet.']);
+        if (dmx) {
+            let dmxText = dmx.device ? 'USB box plugged in. No cues yet.' : 'No cues yet.';
+            if (dmx.cues) {
+                dmxText = dmx.device
+                    ? `${count(dmx.cues)}, sent to the plugged-in USB box and any Art-Net box as the video plays.`
+                    : `${count(dmx.cues)}, sent to the Art-Net box on the network as the video plays.`;
+            }
+            rows.push(['DMX', dmxText]);
+        }
         if (wiz) rows.push(['Bulbs', wiz.cues ? `${count(wiz.cues)}, sent to the bulbs on the network as the video plays.` : 'No cues yet.']);
     }
     return `

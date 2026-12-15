@@ -45,7 +45,7 @@ from core.node_common import (
 from ui.displays import DisplayReport
 from ui.interface import CommandInterface, StatusDisplay
 from ui.window_manager import hide_mouse_cursor
-from protocols.dmx_handler import DmxOutput, DmxScheduler
+from protocols.dmx_handler import DmxOutput, DmxScheduler, find_usb_dmx_port
 from protocols.wiz_handler import WizOutput, WizScheduler, short_name
 from protocols.midi_handler import MidiManager, MidiScheduler, find_serial_port, is_midi_cue
 from protocols.osc_handler import OSC_AVAILABLE, OscHandler, OscScheduler
@@ -361,7 +361,10 @@ class LeaderPi:
                 "device": find_serial_port() or "",
                 "cues": sum(is_midi_cue(cue) for cue in cues),
             },
-            "dmx": {"cues": sum(cue.get("protocol") == "dmx" for cue in cues)},
+            "dmx": {
+                "device": find_usb_dmx_port() or "",
+                "cues": sum(cue.get("protocol") == "dmx" for cue in cues),
+            },
             "wiz": {"cues": sum(cue.get("protocol") == "wiz" for cue in cues)},
         }
 
@@ -816,7 +819,7 @@ class LeaderPi:
                 raise ScheduleError(f"{cue['host']} cannot be reached")
         elif protocol == "dmx":
             if not self.dmx_output.send_cue(cue):
-                raise ScheduleError("The light box cannot be reached")
+                raise ScheduleError(getattr(self.dmx_output, "last_error", "") or "The light box cannot be reached")
         else:
             if cue.get("type") == "control_change":
                 raise ScheduleError("The MIDI box understands notes only")

@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### USB DMX (ENTTEC DMX USB Pro) (2026-12-15)
+
+- **kSync now drives a plugged-in USB DMX box** (ENTTEC DMX USB Pro / DMXking ultraDMX protocol over `/dev/serial/by-id/`) alongside Art-Net on the network. Cues with an empty box address on universe 0 write ENTTEC Pro DMX frames at 57600 baud (repeating every second and at 40 Hz during fades), while cues naming an IP address or another universe stay on Art-Net only.
+- **MIDI no longer grabs the USB DMX port.** `find_serial_port()` skips `/dev/ttyUSB*` paths owned by USB DMX boxes, and `setup.sh` adds the user to `dialout` so the serial port can be opened without `sudo`.
+- **Settings and "Try it now" report the USB box** (e.g. "USB box plugged in" in Cue outputs, and a clear `dialout` permission error if the box cannot be opened).
+- Code: `src/protocols/dmx_handler.py`, `src/protocols/midi_handler.py`, `leader.py`, `setup.sh`, `static/js/app.js`, `cues.js`. Tests: `tests/test_protocol_schedule.py`, `tests/test_leader_transport.py`.
+
 ### Copy a Video From a Screen to This Computer (2026-12-15)
 
 - **"No picture" and "No preview" now have a button, "Copy it from <screen>".** It asks a screen that has the video to send it to this computer's media folder, and the page shows "Copying from <screen>: 42%". It is a button and not automatic because videos are 400-600 MB and this computer's disk may be nearly full: it refuses, in words, when less than the video plus 1 GB is free, when this computer already has it, or when a copy is already running.

@@ -200,6 +200,9 @@ class TestSchedule(unittest.TestCase):
         unreachable = SimpleNamespace(send_cue=lambda cue: False)
         with self.assertRaisesRegex(leader.ScheduleError, "light box"):
             self.try_cue({"protocol": "dmx"}, dmx_output=unreachable)
+        denied = SimpleNamespace(send_cue=lambda cue: False, last_error="Add this user to the dialout group.")
+        with self.assertRaisesRegex(leader.ScheduleError, "dialout"):
+            self.try_cue({"protocol": "dmx"}, dmx_output=denied)
 
     def test_a_midi_cue_can_be_tried(self):
         box = MagicMock()
@@ -347,6 +350,14 @@ class TestCueOutputs(unittest.TestCase):
         # Never write to some unrelated USB device the show does not use.
         self.assertFalse(self.prepare([self.OSC_CUE], "/dev/ttyACM0"))
         self.assertFalse(self.prepare([], "/dev/ttyACM0"))
+
+    def test_cue_outputs_reports_plugged_in_usb_dmx_device(self):
+        node = make_leader()
+        node.schedule = SimpleNamespace(get_cues=lambda: [{"time": 1, "protocol": "dmx", "channel": 1, "values": [255]}])
+        with patch.object(leader, "find_serial_port", lambda: ""), \
+                patch.object(leader, "find_usb_dmx_port", lambda: "/dev/serial/by-id/usb-ENTTEC_DMX_USB_PRO_EN243943-if00-port0"):
+            outputs = node._cue_outputs()
+        self.assertEqual(outputs["dmx"], {"device": "/dev/serial/by-id/usb-ENTTEC_DMX_USB_PRO_EN243943-if00-port0", "cues": 1})
 
 
 if __name__ == "__main__":

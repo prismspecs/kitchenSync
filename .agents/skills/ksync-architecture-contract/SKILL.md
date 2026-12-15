@@ -137,8 +137,9 @@ One `CueScheduler` per protocol (`src/protocols/cue_scheduler.py`) on the leader
 the position into cues, once per loop. It doubts jumps of more than a second for 0.3 s,
 because one wrong position used to send every cue of the film. So a driver must never
 report a position it does not show: `SEGMENT_DONE` comes about a second BEFORE the end.
-DMX is Art-Net from the leader (`dmx_handler.py`): values are kept and repeated every
-second, also after Stop.
+DMX goes from the leader (`dmx_handler.py`) to a plugged-in ENTTEC DMX USB Pro box
+(for universe 0 with empty host) and/or Art-Net over UDP 6454: values are kept and
+repeated every second, also after Stop.
 
 ## Invariants (violation = incident)
 

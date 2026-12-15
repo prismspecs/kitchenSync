@@ -5,11 +5,13 @@ Handles MIDI output and scheduling
 """
 
 
-import time
 import glob
+import os
+import time
 from typing import List, Dict, Any, Optional
 
 from protocols.cue_scheduler import CueScheduler
+from protocols.dmx_handler import usb_dmx_device_paths
 
 
 # Try to import rtmidi
@@ -40,7 +42,9 @@ __all__ = [
 
 def find_serial_port() -> Optional[str]:
     """The plugged-in serial MIDI box (Arduino), or None."""
+    dmx_ports = usb_dmx_device_paths()
     ports = sorted(glob.glob("/dev/ttyACM*")) + sorted(glob.glob("/dev/ttyUSB*"))
+    ports = [port for port in ports if os.path.realpath(port) not in dmx_ports]
     return ports[0] if ports else None
 
 

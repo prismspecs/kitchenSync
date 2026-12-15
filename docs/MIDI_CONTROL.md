@@ -31,7 +31,7 @@ it does something.
 |---|---|---|
 | OSC | an address on the network, like `192.168.1.50:9000` | a message and its values |
 | MIDI | the MIDI box plugged into the leader | note on, note off or control change |
-| DMX | an Art-Net box on the network, or every one if no address is given | a level from 0 to 255 for a channel and the ones after it, and a fade |
+| DMX | a plugged-in USB DMX box (ENTTEC DMX USB Pro) or an Art-Net box on the network | a level from 0 to 255 for a channel and the ones after it, and a fade |
 
 The leader is the only node that sends. Otherwise every screen would repeat the same
 real-world effect. Each cue is sent once per pass of the video.
@@ -87,11 +87,14 @@ layers and 24 KiB.
 
 ### DMX
 
-kSync sends Art-Net (UDP port 6454) to a box that turns it into DMX. USB DMX sticks are
-not supported yet. All 512 channels of a universe are sent, again every second, and 40
-times a second during a fade. A value stays until another cue changes it, **also after
-Stop**. If a light desk sends to the same universe, the two will fight; give kSync a
-universe of its own. Not yet tried with a real box.
+kSync drives either a plugged-in **USB DMX** box (ENTTEC DMX USB Pro / DMXking
+ultraDMX protocol, detected under `/dev/serial/by-id/`) for universe 0 when no box
+address is set, or **Art-Net** (UDP port 6454) on the network. Generic unbuffered
+Open DMX sticks are not supported. On Linux, the user running kSync needs to belong to
+the `dialout` group (`sudo usermod -aG dialout $USER`, done by `setup.sh`). All 512
+channels of a universe are sent, again every second, and 40 times a second during a
+fade. A value stays until another cue changes it, **also after Stop**. If a light desk
+sends to the same universe, the two will fight; give kSync a universe of its own.
 
 ## MIDI Message Format
 
