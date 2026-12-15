@@ -6,17 +6,20 @@ cleanup execution follows `docs/CLEANUP_REPORT.md`.
 
 ## Open
 
-- [x] Merged `schedule-osc-timeline` into `main` (2026-12-15), at the owner's call,
-      before any Pi had run it: the Update button only runs `git pull`, so `main`
-      was the way to put it on a Pi nobody could log in to. Until each item below is
-      done, do not press Update on more than one screen at a time.
-  - [ ] Boot-test on one Pi (`pi4_1`, 2026-12-15): it boots, plays a film, its web
-        page works, its name becomes `ks-pi-…`, it syncs with `ks-pc-dd99`.
+- [x] Merged `schedule-osc-timeline` into `main` (2026-12-15), and passed its
+      boot test on a Pi 4: `pi4_1` became `ks-pi-2457`, ran `setup.sh`, rebooted
+      and syncs within 4 ms of `ks-pc-dd99`. `main` is now the only branch; the
+      January prototypes are kept as tags `archive/feature-gstreamer-player` and
+      `archive/fix-offline-lan-ip`.
   - [ ] Boot splash on `ksync-pc1`: the owner runs `./setup.sh` there (needs their
         sudo password), then reboots with the TV on. Check: splash shows early (no
         long black), both displays fit, no text at the X handover, Esc still opens
         the GRUB menu. Read `journalctl -b -u kitchensync -u plymouth-quit`.
-  - [x] `ksync-pc1`'s checkout is back on `main` (2026-12-15).
+- [ ] A Pi 4 takes about 1.5 minutes to sync after kSync starts: it stays 0.3–0.5 s
+      off at rate 1.0, then corrects to 4 ms in one step (`ks-pi-2457`,
+      2026-12-15, after a reboot and after a restart). After a reboot it is also
+      missing from the web page for about 2 minutes.
+      Find out why it waits before correcting.
 - [ ] Local content caching (`enable_caching` is a stub).
 - [ ] Multi-channel MIDI improvements (feature dormant; see docs/MIDI_CONTROL.md).
 - [ ] Bystander Status Overlay: visual status screen (IP, ID, status) for
