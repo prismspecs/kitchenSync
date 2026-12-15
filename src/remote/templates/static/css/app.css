@@ -1341,6 +1341,40 @@ body[data-route="grid"] .view {
     background: var(--surface);
 }
 
+.name-input {
+    display: flex;
+    align-items: center;
+    height: 44px;
+    padding: 0 12px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+    font-size: 15px;
+    transition: border-color 120ms ease, background 120ms ease;
+}
+
+.name-input:focus-within {
+    border-color: var(--accent);
+    background: var(--surface);
+}
+
+.name-prefix {
+    flex: none;
+    color: var(--muted);
+}
+
+.field .name-input input[type="text"],
+.field .name-input input[type="text"]:focus {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    outline: none;
+}
+
 .field input[type="checkbox"] {
     width: 20px;
     height: 20px;

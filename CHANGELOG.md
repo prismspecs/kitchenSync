@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Screen Names Start With ks- (2026-12-15)
+
+- **Behaviour change: every screen's name (`device_id`) starts with `ks-`.** A screen nobody named is `ks-pc-` or `ks-pi-` plus four characters of its hardware: the end of the network card's address on a PC, of the serial number on a Pi. The mini PC `pi-a0dd99` becomes `ks-pc-dd99`.
+- **Names that don't start with `ks-` are replaced by that default the next time kSync starts**, also names typed by hand (`pi5_1`, `pi4_1`) and names on a USB stick. The owner chose this. kSync saves the new name in the screen's own `ksync.ini`; a stick is never written.
+- A name is `ks-` and then lowercase letters, numbers and single hyphens, 24 characters at most. In the settings "ks-" stands before the field and you type the rest. The page and the web server both refuse other names, and a name another screen already has.
+- When a screen gets a new name, the control page drops the old tile at once instead of after five minutes. It moves the unsaved timeline to the new name and goes along to the new screen's page.
+- "Reset to defaults" keeps the name.
+
 ### Layers, DMX, and Cues That Fire Once (2026-12-14)
 
 - **Fixed: every cue of the film was sent at once, about a second before each loop.** The player learns early that the file has been read to its end, and the driver then reported position 0 for a tenth of a second. The cue schedulers took that for a loop and a jump to the last second. The driver no longer does it, and OSC, DMX and MIDI now share one scheduler that does not believe sudden jumps (`src/protocols/cue_scheduler.py`). It also sends cues at the very end of the film and a MIDI cue at 0:00, which were skipped. Measured with a real leader, player and network: each cue once per loop.

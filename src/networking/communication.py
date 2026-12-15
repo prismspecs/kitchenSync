@@ -376,6 +376,9 @@ class CommandManager:
         self.control_sock = None
         self.is_running = False
         self.collaborators = {}
+        # old_id -> (new_id, when): a screen that went quiet, then came back
+        # from the same IP under another name (a rename, not two processes).
+        self.renamed = {}
         self.message_handlers = {}
         self.debug_mode = debug_mode
         
@@ -595,6 +598,8 @@ class CommandManager:
         for old_id, info in list(self.collaborators.items()):
             if info["ip"] == addr[0] and old_id != device_id:
                 log_info(f"Net: Device at {addr[0]} changed ID from {old_id} to {device_id}. Pruning old entry.", component="network")
+                if time.time() - info.get("last_seen", 0) >= 3.0:
+                    self.renamed[old_id] = (device_id, time.time())
                 del self.collaborators[old_id]
 
         if msg_type == "register":

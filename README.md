@@ -89,7 +89,7 @@ Example `kitchensync.ini`:
 ```ini
 [KITCHENSYNC]
 is_leader = true
-device_id = leader-pi
+device_id = ks-lobby
 debug = false
 video_file = test_video.mp4
 video_driver = gst

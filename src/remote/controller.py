@@ -21,7 +21,7 @@ import socket
 # Add parent directory to path to allow importing from src
 sys.path.append(str(Path(__file__).resolve().parent.parent))
 
-from config.manager import ConfigManager
+from config.manager import ConfigManager, is_device_name
 from core.logger import enable_system_logging, log_info, log_warning, log_file_paths
 from core.schedule import ScheduleError, validate_schedule, validate_schedule_cues
 from networking.communication import CommandManager, SyncBroadcaster
@@ -205,6 +205,82 @@ def _schedule_draft_path(device_id: str) -> Path:
     if not isinstance(device_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,96}", device_id):
         raise ValueError("Invalid device ID")
     return SCHEDULE_DRAFT_DIR / f"{device_id}.json"
+
+
+RENAME_MEMORY_SECONDS = 600.0
+BAD_NAME_MESSAGE = "A name starts with ks- and has only letters, numbers and hyphens, 24 characters at most."
+
+# old name -> (new name, when asked). Asked for in the web UI, not yet seen.
+requested_renames: Dict[str, tuple] = {}
+# old name -> (new name, when it happened). Shown to the page for a while so it
+# can follow the screen it had open.
+recent_renames: Dict[str, tuple] = {}
+_renames_lock = threading.Lock()
+
+
+def _known_device_names() -> set:
+    names = set(command_manager.collaborators) | set(config_snapshots)
+    names.discard(LOCAL_LEADER_ID)
+    return names
+
+
+def check_rename(target_id: str, new_name: Any) -> Optional[str]:
+    """None if the screen may take this name, else what to tell the person."""
+    if not is_device_name(new_name):
+        return BAD_NAME_MESSAGE
+    if new_name in (_known_device_names() - {target_id}):
+        return f"Another screen is already called {new_name}."
+    return None
+
+
+def request_rename(old_id: str, new_name: str) -> None:
+    with _renames_lock:
+        requested_renames[old_id] = (new_name, time.time())
+
+
+def settle_renames() -> None:
+    """Tidy up after screens that took a new name: drop the old tile, carry
+    an unsaved timeline draft over, and remember the rename for a while."""
+    now = time.time()
+    found: Dict[str, str] = {}
+    with _renames_lock:
+        for old, (new, _when) in list(getattr(command_manager, "renamed", {}).items()):
+            found[old] = new
+            command_manager.renamed.pop(old, None)
+        for old, (new, when) in list(requested_renames.items()):
+            if now - when > RENAME_MEMORY_SECONDS:
+                del requested_renames[old]
+            elif new in command_manager.collaborators:
+                found[old] = new
+                del requested_renames[old]
+
+        for old, new in found.items():
+            if old == new or old == LOCAL_LEADER_ID or new == LOCAL_LEADER_ID:
+                continue
+            # a -> b is remembered and b -> c happens: a must point to c.
+            for earlier, (target, when) in list(recent_renames.items()):
+                if target == old:
+                    recent_renames[earlier] = (new, now)
+            recent_renames[old] = (new, now)
+            command_manager.collaborators.pop(old, None)
+            for cache in (config_snapshots, config_messages, media_snapshots):
+                cache.pop(old, None)
+            try:
+                old_draft = _schedule_draft_path(old)
+                new_draft = _schedule_draft_path(new)
+                if old_draft.exists() and not new_draft.exists():
+                    new_draft.parent.mkdir(parents=True, exist_ok=True)
+                    old_draft.replace(new_draft)
+            except (OSError, ValueError) as exc:
+                log_warning(f"Could not carry the draft from {old} to {new}: {exc}", component="web")
+            log_info(f"Screen {old} is now called {new}", component="web")
+
+        for old, (new, when) in list(recent_renames.items()):
+            if now - when > RENAME_MEMORY_SECONDS:
+                del recent_renames[old]
+        for old, (new, _when) in list(recent_renames.items()):
+            if new == old:
+                del recent_renames[old]
 
 
 def _own_address(device_id: str = "") -> Optional[str]:
@@ -728,6 +804,7 @@ def display_positions(info: Dict[str, Any]) -> Dict[str, float]:
 
 def build_ui_state() -> Dict[str, Any]:
     refresh_local_snapshot()
+    settle_renames()
     collaborators = command_manager.get_collaborators()
     avg_rtt = command_manager.get_average_rtt()
     compensation = compute_latency_compensation(
@@ -857,6 +934,7 @@ def build_ui_state() -> Dict[str, Any]:
         "page_version": page_version(),
         "devices": devices,
         "leader_media": video_manager.list_videos(),
+        "renamed": {old: new for old, (new, _when) in list(recent_renames.items())},
     }
 
 
@@ -1704,6 +1782,13 @@ class RemoteHandler(BaseHTTPRequestHandler):
                 self._send_json({"status": "error", "error": "device_id is required"}, status=400)
                 return
 
+            own_name = config.device_id if device_id == LOCAL_LEADER_ID else device_id
+            if "device_id" in updates and updates["device_id"] != own_name:
+                problem = check_rename(own_name, updates["device_id"])
+                if problem:
+                    self._send_json({"status": "error", "error": problem}, status=400)
+                    return
+
             if device_id == LOCAL_LEADER_ID:
                 editable_keys = {
                     field["key"] for field in config.get_editable_fields("leader")
@@ -1732,6 +1817,8 @@ class RemoteHandler(BaseHTTPRequestHandler):
                 },
                 target_pi=device_id,
             )
+            if "device_id" in updates and updates["device_id"] != device_id:
+                request_rename(device_id, updates["device_id"])
             self._send_json({"status": "requested"}, status=202)
             return
 

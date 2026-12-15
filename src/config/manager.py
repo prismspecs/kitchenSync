@@ -6,11 +6,32 @@ Handles loading and managing configuration from various sources
 
 import configparser
 import os
+import re
 import subprocess
+import uuid
 from typing import Optional, Dict, Any
 
 from core.logger import log_info, log_warning, log_error
 from ui.displays import display_loop, display_mode, parse_films
+
+
+DEVICE_NAME_PREFIX = "ks-"
+DEVICE_NAME_MAX = 24
+DEVICE_NAME_RE = re.compile(r"^ks-[a-z0-9]+(?:-[a-z0-9]+)*$")
+
+CPUINFO_PATH = "/proc/cpuinfo"
+DEVICE_TREE_MODEL_PATH = "/proc/device-tree/model"
+MACHINE_ID_PATH = "/etc/machine-id"
+
+
+def is_device_name(value: Any) -> bool:
+    """True for a name that follows the convention: ks- plus lowercase
+    letters/digits with single hyphens, 24 characters at most."""
+    return (
+        isinstance(value, str)
+        and len(value) <= DEVICE_NAME_MAX
+        and DEVICE_NAME_RE.match(value) is not None
+    )
 
 
 # The config is UNIFIED: every key lives in the single [KITCHENSYNC] section.
@@ -45,7 +66,7 @@ CONFIG_ROLE_KEYS = {
 
 EDITABLE_CONFIG_FIELDS = {
     "leader": [
-        {"key": "device_id", "type": "string", "label": "Device Name/ID", "default": "leader-pi", "tooltip": "A custom friendly name/ID for this Leader node."},
+        {"key": "device_id", "type": "string", "label": "Name", "default": None, "tooltip": "Starts with ks-, then letters, numbers and hyphens."},
         {"key": "role", "type": "choice", "label": "Role", "default": "leader", "options": ["leader", "collaborator", "bystander"], "tooltip": "Leader: Master clock and media server. Collaborator: Syncs to leader. Bystander: Idle, waits for provisioning."},
         {"key": "video_file", "type": "string", "label": "Video file", "default": "media/sync_test.mp4", "tooltip": "The video file to play. Searches USB first, then local media/ folder."},
         {"key": "schedule_file", "type": "string", "label": "Schedule file", "default": "schedule.json", "tooltip": "MIDI/OSC cue schedule file (.json or .mid)."},
@@ -76,7 +97,7 @@ EDITABLE_CONFIG_FIELDS = {
         {"key": "wifi_password", "type": "string", "label": "Venue WiFi Password", "default": "", "tooltip": "Password for the venue WiFi SSID above."},
     ],
     "collaborator": [
-        {"key": "device_id", "type": "string", "label": "Device Name/ID", "default": "pi-001", "tooltip": "A custom friendly name/ID for this Collaborator node."},
+        {"key": "device_id", "type": "string", "label": "Name", "default": None, "tooltip": "Starts with ks-, then letters, numbers and hyphens."},
         {"key": "role", "type": "choice", "label": "Role", "default": "collaborator", "options": ["leader", "collaborator", "bystander"], "tooltip": "Leader: Master clock and media server. Collaborator: Syncs to leader. Bystander: Idle, waits for provisioning."},
         {"key": "video_file", "type": "string", "label": "Video file", "default": "media/sync_test.mp4", "tooltip": "Local video file to play when sync starts."},
         {"key": "enable_audio", "type": "bool", "label": "Enable Audio", "default": True, "tooltip": "Toggle audio playback on/off."},
@@ -99,7 +120,7 @@ EDITABLE_CONFIG_FIELDS = {
         {"key": "wifi_password", "type": "string", "label": "Venue WiFi Password", "default": "", "tooltip": "Password for the venue WiFi SSID above."},
     ],
     "bystander": [
-        {"key": "device_id", "type": "string", "label": "Device Name/ID", "default": "pi-unknown", "tooltip": "A custom friendly name/ID for this Bystander node."},
+        {"key": "device_id", "type": "string", "label": "Name", "default": None, "tooltip": "Starts with ks-, then letters, numbers and hyphens."},
         {"key": "role", "type": "choice", "label": "Role", "default": "bystander", "options": ["leader", "collaborator", "bystander"], "tooltip": "Leader: Master clock and media server. Collaborator: Syncs to leader. Bystander: Idle, waits for provisioning."},
         {"key": "overlay", "type": "bool", "label": "Debug Overlay", "default": False, "tooltip": "Show real-time synchronization statistics as an on-screen video overlay."},
     ],
@@ -202,10 +223,23 @@ class ConfigManager:
         self.usb_config_path = None
         self._usb_mount_point = None
         self._debug_mode_override = None
+        self._default_device_id = None
         self.load_configuration()
 
     def load_configuration(self) -> None:
-        """Load configuration from USB, file, or create defaults"""
+        """Load configuration from USB, file, or create defaults, then settle
+        the screen's name in memory (nothing is written to disk here)."""
+        self._load_sources()
+        self._settle_device_name()
+
+    def _settle_device_name(self) -> None:
+        stored = self.get("device_id")
+        settled = self.device_id
+        if stored != settled:
+            self.set_param("device_id", settled)
+            log_info(f"Renamed {stored} to {settled}: screen names start with {DEVICE_NAME_PREFIX}", component="config")
+
+    def _load_sources(self) -> None:
         # 1. Try USB prioritize root (via USBConfigLoader)
         self.usb_config_path = USBConfigLoader.find_config_on_usb()
         if self.usb_config_path:
@@ -235,8 +269,7 @@ class ConfigManager:
     def _create_default_config(self, role: str = "bystander", video_file: Optional[str] = None) -> None:
         """Create default configuration"""
         # Try to get stable hardware ID first
-        hwid = self._get_hardware_id()
-        device_id = f"pi-{hwid}" if hwid else f"pi-{int(os.urandom(2).hex(), 16):03d}"
+        device_id = self.default_device_id()
 
         self.config["KITCHENSYNC"] = {
             "role": role,
@@ -341,6 +374,8 @@ class ConfigManager:
         return values
 
     def get_default_values(self, role: Optional[str] = None) -> Dict[str, Any]:
+        # device_id has default None: a reset keeps this box's name
+        # (clean_and_save_config falls back to the settled name).
         return {f["key"]: f.get("default") for f in self.get_editable_fields(role)}
 
     def clean_and_save_config(self, target_file: str, updates: Dict[str, Any], role: Optional[str] = None) -> None:
@@ -353,11 +388,16 @@ class ConfigManager:
         # Determine if we are updating the current config
         is_current = (self.get_config_path() == target_file)
 
+        if "device_id" in updates and updates["device_id"] is not None \
+                and not is_device_name(updates["device_id"]):
+            log_warning(f"Ignoring invalid device name {updates['device_id']!r}; keeping {self.device_id}", component="config")
+            updates = {k: v for k, v in updates.items() if k != "device_id"}
+
         for k in sorted(CONFIG_ROLE_KEYS[role_name]):
             val = updates.get(k)
             if val is None:
                 # Fallback to current (reads [KITCHENSYNC], then legacy [DEFAULT])
-                val = self.get(k, None)
+                val = self.device_id if k == "device_id" else self.get(k, None)
             if val is not None:
                 cleaned["KITCHENSYNC"][k] = str(val).lower() if isinstance(val, bool) else str(val)
 
@@ -424,26 +464,54 @@ class ConfigManager:
 
     @property
     def device_id(self) -> str:
-        cid = self.get("device_id", "pi-unknown")
-        if cid in ["pi-unknown", "pi-001", "unknown-pi"]:
-            hwid = self._get_hardware_id()
-            if hwid: return f"pi-{hwid}"
-        return cid
+        stored = self.get("device_id")
+        if is_device_name(stored):
+            return stored
+        return self.default_device_id()
 
-    def _get_hardware_id(self) -> Optional[str]:
+    def default_device_id(self) -> str:
+        if self._default_device_id is None:
+            kind, code = self._get_hardware_id()
+            self._default_device_id = f"{DEVICE_NAME_PREFIX}{kind}-{code}"
+        return self._default_device_id
+
+    def _get_hardware_id(self) -> tuple:
+        """(kind, code): kind is "pi" on a Raspberry Pi, else "pc"; code is 4
+        lowercase hex characters taken from the hardware."""
+        serial = None
         try:
-            with open("/proc/cpuinfo", "r") as f:
+            with open(CPUINFO_PATH, "r") as f:
                 for line in f:
                     if line.startswith("Serial"):
-                        s = line.split(":")[1].strip()
-                        if s and s != "0000000000000000": return s[-6:]
-        except: pass
+                        s = line.split(":", 1)[1].strip().lower()
+                        if s and s.strip("0"):
+                            serial = s
+        except Exception:
+            pass
+        is_pi = serial is not None
+        if not is_pi:
+            try:
+                with open(DEVICE_TREE_MODEL_PATH, "rb") as f:
+                    is_pi = f.read().startswith(b"Raspberry Pi")
+            except Exception:
+                pass
+        if serial and re.fullmatch(r"[0-9a-f]{4,}", serial):
+            return "pi", serial[-4:]
+        kind = "pi" if is_pi else "pc"
         try:
-            import uuid
-            m = hex(uuid.getnode())[2:]
-            if m: return m[-6:]
-        except: pass
-        return None
+            node = uuid.getnode()
+            if not (node >> 40) & 1:
+                return kind, f"{node:012x}"[-4:]
+        except Exception:
+            pass
+        try:
+            with open(MACHINE_ID_PATH, "r") as f:
+                mid = f.read().strip().lower()
+            if re.fullmatch(r"[0-9a-f]{4,}", mid):
+                return kind, mid[-4:]
+        except Exception:
+            pass
+        return kind, os.urandom(2).hex()
 
     @property
     def usb_mount_point(self) -> Optional[str]: return self._usb_mount_point

@@ -40,7 +40,7 @@ dormant = feature currently off in production.
 | Key | Type (default) | Read by | Roles | UI | Status / notes |
 |---|---|---|---|---|---|
 | role | choice (bystander if absent) | kitchensync.py, manager.role_name | all | yes | prod. Changing it execv-restarts the node |
-| device_id | str (hardware-derived `pi-<serial>`) | everywhere | all | yes | prod. Stable IDs from hardware serial |
+| device_id | str (`ks-pi-<4 of serial>` or `ks-pc-<4 of MAC>`) | everywhere | all | yes (Name, "ks-" fixed) | prod. Must match `^ks-[a-z0-9]+(-[a-z0-9]+)*$`, 24 chars at most (`is_device_name`). Any other value is replaced by the default when the config loads; kitchensync.py saves it locally. Invalid updates are ignored; reset keeps the name |
 | video_file | str ("video.mp4") | file discovery; collaborator's own value OVERRIDES leader broadcast | all | yes (dropdown) | prod. Per-device codec strategy depends on the override |
 | video_driver | str ("gst") | get_video_driver | all | no | prod. "gst" or "mock"; VLC removed |
 | schedule_file | str ("schedule.json") | leader Schedule() | L | yes | dormant (MIDI cue timeline) |

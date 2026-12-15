@@ -45,7 +45,7 @@ For an x86 mini PC on Debian 13 (experimental), follow `docs/INSTALLATION.md` �
 
 ## 6. Project Configuration
 - [ ] **Identify Role:** Edit `kitchensync.ini` on the USB drive or `leader_config.ini` / `collaborator_config.ini`.
-- [ ] **Set Device ID:** Ensure every node has a unique `device_id`.
+- [ ] **Name it (optional):** Every screen names itself `ks-pi-…` or `ks-pc-…` from its hardware. To choose a name, use Name in its settings: `ks-` and then letters, numbers and hyphens.
 - [ ] **Configure Networking:** Ensure all nodes are on the same subnet (UDP 5005/5006).
 
 ## 7. Performance Hardening (Optional but Recommended)

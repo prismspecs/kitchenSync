@@ -79,6 +79,8 @@ References they chose, and what they liked in each:
 | 2026-12-14 | The page loads again by itself after an update. The owner needed a hard refresh to see a new version | Agent |
 | 2026-12-14 | Light and dark both exist, following the system until the visitor picks one | Agent; owner unsure it matters |
 | 2026-12-14 | Simple speaks in words, Advanced adds the numbers. Advanced adds; it does not move things | Agent |
+| 2026-12-15 | Every screen name starts with `ks-`. One nobody named is `ks-pc-dd99` or `ks-pi-…`: the kind of computer and four characters of its hardware. Existing names, hand-typed ones too, become that default | Owner |
+| 2026-12-15 | In the settings "ks-" stands fixed in front of the Name field, so no name can break the rule. A rename follows the screen: the old tile goes, the page and the unsaved timeline move along | Agent |
 
 ## Look
 
@@ -225,7 +227,7 @@ It is wording for visitors, NOT a sync-quality claim; those come from instrument
 ## Open questions
 
 - Should Stop ask first, or be locked during opening hours?
-- Friendly names: tiles show `device_id` (`pi-a0dd99`) until someone renames the box.
+- The network name of a computer (`ksync-pc1`) does not follow `ks-` names. Changing it needs root on the box.
 - Should a saved timeline take over at the next loop instead of the next Play?
 - Should a screen that follows another play its own video when nothing leads? Today it
   shows the idle screen until the leader answers.

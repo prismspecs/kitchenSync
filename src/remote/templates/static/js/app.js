@@ -10,7 +10,6 @@ const IN_SYNC_SECONDS = 0.04;
 
 const CRITICAL_KEYS = new Set([
     'role',
-    'device_id',
     'sync_mode',
     'sync_peer_ip',
     'cluster_name',
@@ -63,7 +62,7 @@ const ADVANCED_TABS = new Set(['advanced', 'logs']);
 
 /* Plain words for a setting. Anything missing keeps the device's own wording. */
 const SETTING_WORDS = {
-    device_id: { label: 'Name' },
+    device_id: { label: 'Name', help: 'Letters, numbers and hyphens, like ks-lobby.' },
     video_file: { label: 'Video' },
     crop_mode: { label: 'Picture', options: { letterbox: 'Show the whole picture', 'crop-to-fill': 'Fill the screen' } },
     role: {
@@ -140,6 +139,12 @@ const mediaRequestedAt = new Map();
 const logsCache = new Map();
 const logsInFlight = new Set();
 const pendingSaveUntil = new Map();
+// Screens renamed from this page: old name -> { to, until }. The screen restarts
+// for a few seconds, and this page follows it to its new name meanwhile.
+const renamedHere = new Map();
+const RENAME_MEMORY_MS = 60000;
+const NAME_PREFIX = 'ks-';
+const NAME_ENDING_MAX = 21;
 const uploadJobs = new Map();
 const uploadPollTimers = new Map();
 
@@ -172,6 +177,46 @@ function hrefFor(deviceId) {
 
 function isLocal(device) {
     return device?.device_id === LOCAL_DEVICE_ID;
+}
+
+/* What a screen is called now, if it was renamed lately. Follows a chain of renames. */
+function renamedTo(deviceId) {
+    const now = Date.now();
+    let name = deviceId;
+    for (let step = 0; step < 4; step += 1) {
+        const local = renamedHere.get(name);
+        const next = state?.renamed?.[name] || (local && local.until > now ? local.to : null);
+        if (!next || next === name) break;
+        name = next;
+    }
+    return name === deviceId ? null : name;
+}
+
+/* The part of a screen's name that is typed: everything after ks-. */
+function nameEnding(name) {
+    const text = String(name ?? '');
+    return text.startsWith(NAME_PREFIX) ? text.slice(NAME_PREFIX.length) : text;
+}
+
+function tidyNameEnding(text) {
+    return String(text ?? '')
+        .trim()
+        .toLowerCase()
+        .replace(/[\s_]+/g, '-')
+        .replace(/^ks-/, '')
+        .replace(/-{2,}/g, '-')
+        .replace(/^-+|-+$/g, '');
+}
+
+function nameProblem(ending, ownId) {
+    if (!ending) return 'Type a name.';
+    if (!/^[a-z0-9-]+$/.test(ending)) return 'Use only letters, numbers and hyphens.';
+    if (ending.length > NAME_ENDING_MAX) return `Up to ${NAME_ENDING_MAX} characters after ks-.`;
+    const full = NAME_PREFIX + ending;
+    if ((state?.devices || []).some((device) => device.device_id === full && device.device_id !== ownId)) {
+        return `Another screen is called ${full}.`;
+    }
+    return '';
 }
 
 function deviceById(deviceId) {
@@ -739,6 +784,23 @@ function renderDetail() {
     const device = deviceById(route.id);
 
     if (!device) {
+        const newName = renamedTo(route.id);
+        if (newName) {
+            if (deviceById(newName)) {
+                if (activeTabs.has(route.id)) activeTabs.set(newName, activeTabs.get(route.id));
+                if (pendingSaveUntil.has(route.id)) pendingSaveUntil.set(newName, pendingSaveUntil.get(route.id));
+                window.location.replace(hrefFor(newName));
+                return;
+            }
+            document.title = 'Renaming - kSync';
+            view.innerHTML = `
+                <div class="empty" style="margin-top: 56px;">
+                    <div class="empty-title">Renaming to ${esc(newName)}</div>
+                    <p class="empty-text">The screen is restarting.</p>
+                </div>
+            `;
+            return;
+        }
         document.title = 'Device not found - kSync';
         view.innerHTML = `
             <div class="empty" style="margin-top: 56px;">
@@ -1414,6 +1476,13 @@ function renderField(field, value) {
             <option value="${esc(option)}" ${option === safeValue ? 'selected' : ''}>${esc(words?.options?.[option] || option)}</option>
         `).join('');
         control = `<select id="${id}" data-key="${key}" ${describedBy}>${options}</select>`;
+    } else if (field.key === 'device_id') {
+        const current = String(safeValue);
+        control = `<span class="name-input">
+                <span class="name-prefix" aria-hidden="true">${NAME_PREFIX}</span>
+                <input id="${id}" data-key="${key}" data-name="${esc(current)}" type="text" value="${esc(nameEnding(current))}"
+                       maxlength="${NAME_ENDING_MAX}" spellcheck="false" autocapitalize="off" autocomplete="off" ${describedBy}>
+            </span>`;
     } else {
         const number = field.type === 'int' || field.type === 'float';
         const type = SECRET_KEYS.has(field.key) ? 'password' : (number ? 'number' : 'text');
@@ -1471,6 +1540,10 @@ function readFormValues(form) {
     form.querySelectorAll('[data-key]').forEach((input) => {
         if (input.type === 'checkbox') {
             updates[input.dataset.key] = input.checked;
+        } else if (input.dataset.name !== undefined) {
+            updates[input.dataset.key] = input.value === nameEnding(input.dataset.name)
+                ? input.dataset.name
+                : NAME_PREFIX + tidyNameEnding(input.value);
         } else if (input.type === 'number') {
             updates[input.dataset.key] = input.value === '' ? '' : Number(input.value);
         } else {
@@ -1481,6 +1554,15 @@ function readFormValues(form) {
 }
 
 async function saveConfig(form) {
+    const nameInput = form.querySelector('[data-name]');
+    if (nameInput) {
+        nameInput.setCustomValidity('');
+        if (nameInput.value !== nameEnding(nameInput.dataset.name)) {
+            const ending = tidyNameEnding(nameInput.value);
+            nameInput.value = ending;
+            nameInput.setCustomValidity(nameProblem(ending, form.dataset.device));
+        }
+    }
     const invalid = form.querySelector('[data-key]:invalid');
     if (invalid) {
         switchTab(invalid.closest('[data-panel]').dataset.panel);
@@ -1516,6 +1598,7 @@ async function saveConfig(form) {
             ? `  ${label}: ${settingInWords(key, updates[key])}`
             : `  ${label}: ${settingInWords(key, base[key])} → ${settingInWords(key, updates[key])}`;
     }).join('\n');
+    const renamed = changed.includes('device_id');
     const warning = changed.some((key) => CRITICAL_KEYS.has(key))
         ? '\n\nThis can change how the screen joins the show or the network.'
         : '';
@@ -1532,6 +1615,11 @@ async function saveConfig(form) {
         await postJson('/api/config/save', { device_id: deviceId, role, updates });
         formDirty = false;
         pendingSaveUntil.set(deviceId, Date.now() + 30000);
+        if (renamed) {
+            renamedHere.set(deviceId, { to: updates.device_id, until: Date.now() + RENAME_MEMORY_MS });
+            pendingSaveUntil.set(updates.device_id, Date.now() + 30000);
+            if (activeTabs.has(deviceId)) activeTabs.set(updates.device_id, activeTabs.get(deviceId));
+        }
         toast('Save requested. The device will apply it now.', 'ok');
         configRequestedAt.delete(deviceId);
         window.setTimeout(() => requestConfig(deviceId, true), 3500);
@@ -1982,6 +2070,10 @@ document.addEventListener('submit', (event) => {
             formDirty = true;
         }
     });
+});
+
+document.addEventListener('input', (event) => {
+    if (event.target.matches?.('[data-name]')) event.target.setCustomValidity('');
 });
 
 document.addEventListener('change', (event) => {
