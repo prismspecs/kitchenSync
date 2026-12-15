@@ -40,6 +40,27 @@ cleanup execution follows `docs/CLEANUP_REPORT.md`.
 - [ ] Bulbs (WiZ smart bulbs) layer, built 2026-12-15 and tried from a computer on two
       bulbs. Still to do: a show on a Pi leader with real bulbs, and a leader running
       its own kSync hotspot (the bulbs would have to join it). `docs/SMART_LIGHTS.md`.
+- [ ] Subtitles need a proper font for every language a screen may show. Without
+      one, the text is drawn as empty boxes and nothing reports it.
+  - [ ] Chinese, Japanese and Korean: `fonts-noto-cjk` (setup.sh, about 90 MB).
+        Subtitles ask for "Noto Sans CJK SC", so Japanese, Korean and Traditional
+        Chinese are drawn with Simplified Chinese glyph shapes. Choose the font from
+        the file's language code (JP, KR, TC/HK variants).
+  - [ ] Arabic, Hebrew, Hindi, Thai and the other scripts in the controller's
+        `LANGUAGE_WORDS`: probably `fonts-noto-core` (about 42 MB). Check that each
+        draws on a Pi and on the mini PC, including right-to-left lines.
+  - [ ] Install the fonts on every screen: `setup.sh` on each, or one `apt install`.
+        `ks-pi-2457` and `ks-pc-dd99` have `NotoSansCJK-Bold.ttc` copied into
+        `~/.local/share/fonts` as a stopgap (2026-12-15). Remove it once
+        `fonts-noto-cjk` is installed.
+  - [ ] A screen should say when it lacks a font for the chosen subtitles, in its
+        log and in the web UI, rather than draw boxes.
+- [ ] gst-python 1.26 (Pi OS, Debian 13) returns a wrapper from `caps.get_structure()`
+      that has no `get_name()` until it is entered (seen on `ks-pi-2457`, 2026-12-15).
+      `_discover_active_decoder` (`gst_driver.py`) therefore never finds the decoder and
+      quietly reports the last candidate, and `file_manager.py`'s Discoverer check fails
+      into its gst-discoverer and ffprobe fallbacks. Read both the way
+      `src/subtitles/overlay.py` `frame_size()` does.
 - [ ] DMX: ENTTEC DMX USB Pro verified live on `ks-pc-dd99` with a Stairville Wild Wash 132 LED (`6ch` mode, 2026-12-15); Art-Net still needs verification against a real Art-Net box. Generic Open DMX (unbuffered FTDI) sticks are not supported.
 - [ ] MIDI: only the Arduino box is supported, and it ignores control changes. A normal USB MIDI interface would need `python-rtmidi` and a choice of port.
   - [ ] PCs have no device tree, so `pi_model` is empty. The web UI shows no model, and auto-transcode falls back to HEVC, which is fine on AMD. The proper fix is ROADMAP A0 (`platform` + `decode_profile`).

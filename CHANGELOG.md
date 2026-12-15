@@ -5,6 +5,8 @@
 ### Fix: Screens with a Display Showed No Video After the Subtitles Update (2026-12-15)
 
 - **The GL video sink took text instead of video** (`gst_driver.py`). It was built with "ghost the unlinked pad", and the subtitle overlay's text input, left unlinked, became the bin's input. playbin then found no decoder that fitted, and a Pi 4 fell back to `fakesink`, so it played to nothing. The input is now named and ghosted by hand. `tests/test_gst_sink.py` builds the real sinks in a fresh Python and checks that video reaches the overlay; the earlier tests replaced GStreamer and could not see this.
+- **Subtitles failed on gst-python 1.26** (Pi OS and Debian 13; `src/subtitles/overlay.py`). There `get_structure()` returns a wrapper that must be entered before it can be read, so the overlay raised when it read the frame size. `frame_size()` reads both forms. Tests: `tests/test_subtitles_srt.py`.
+- **Tried on two screens:** `ks-pi-2457` (Pi 4, one display) and `ks-pc-dd99` (mini PC, two displays), with the `noodles` triptych. German was shown on one display and Chinese on the others, and switched on and off live with no restart. Chinese was drawn as real characters once a CJK font was present. CPU was 62-69% of one core on the Pi 4 and 64-67% on the mini PC, with subtitles on or off, as on the code before. The Pi 4's median drift from the leader was 1-4 ms with subtitles off and 3-4 ms with them on (1.9 ms before the update), with no hard seeks. A longer run would show whether the overlay adds a millisecond.
 
 ### Subtitles: Whisper, Rendering on the Screens, and Web UI Controls (2026-12-15)
 
