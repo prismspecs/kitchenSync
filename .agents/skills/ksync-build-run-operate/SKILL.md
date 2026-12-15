@@ -53,7 +53,12 @@ runs the `[PC]` steps:
 - a polkit rule letting `netdev` drive NetworkManager without a session;
 - USB auto-mount at `/media/usb-<name>` (udev rule → `/usr/local/sbin/ksync-usb-mount`
   → `systemd-mount`);
-- ifupdown → NetworkManager handover (backup in `/etc/network/interfaces.ksync-bak`).
+- ifupdown → NetworkManager handover (backup in `/etc/network/interfaces.ksync-bak`);
+- quiet boot (step 12, since 2026-12-15): GRUB menu hidden (`/etc/default/grub.d/ksync.cfg`,
+  Esc right after the firmware logo shows it), Plymouth theme `tools/boot-splash/`
+  (the idle screen saying "Starting"), tty1 login off (Ctrl+Alt+F2 has one). Esc during
+  the splash shows boot messages. Changing the theme needs `setup.sh` again (it
+  rebuilds the initramfs).
 
 The AMD decoders are `vah264dec`/`vah265dec`. They are already in `gst_driver.py`'s
 hardware list and in `tools/verify_gst_hwaccel.py`.
@@ -64,6 +69,13 @@ hardware list and in `tools/verify_gst_hwaccel.py`.
 paths, and `.venv` python, `ExecStartPre=tools/start_x.sh`, `Restart=always`. It is
 the ONLY source of truth — a stale browser-era unit file was tracked in the repo
 until 2026-07-07 and misled people; it has been deleted.
+
+On a PC the unit has two more lines around `start_x.sh`: `plymouth deactivate` before
+it and `plymouth quit --retain-splash` after it (both `-+`: as root, failure ignored),
+and `start_x.sh` starts X on vt1 with `-background none` instead of vt7, so X takes
+over the splash picture. A drop-in orders the stock `plymouth-quit.service` after
+kitchensync, so if X fails, Plymouth quits normally and shows the boot messages.
+Pis are unchanged.
 
 Service management:
 ```bash
