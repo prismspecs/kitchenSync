@@ -4,7 +4,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from video.audio_output import pick_alsa_device
+from video.audio_output import pick_alsa_device, unmute_hdmi
 
 
 def dev(card, device, hdmi, monitor=None):
@@ -42,6 +42,12 @@ class PickAlsaDeviceTests(unittest.TestCase):
 
     def test_unknown_value_is_hdmi(self):
         self.assertEqual(pick_alsa_device("bluetooth", "SyncMaster", DEVICES), "plughw:0,9")
+
+
+
+class UnmuteHdmiTests(unittest.TestCase):
+    def test_a_missing_card_changes_nothing_and_does_not_raise(self):
+        self.assertEqual(unmute_hdmi(99), 0)
 
 
 if __name__ == "__main__":

@@ -56,6 +56,48 @@ def _read_device(asound, handle, card: int, device: int) -> Dict:
     return record
 
 
+def unmute_hdmi(card: int) -> int:
+    """Turn on every "IEC958 Playback Switch" of a card. An HDMI output starts muted at
+    boot, and a mini PC has no sound server or alsactl to turn it on. Returns how many
+    were set. Never raises."""
+    count = 0
+    try:
+        asound = ctypes.CDLL(ctypes.util.find_library("asound") or "libasound.so.2")
+        asound.snd_ctl_elem_id_get_name.restype = ctypes.c_char_p
+        handle = ctypes.c_void_p()
+        if asound.snd_ctl_open(ctypes.byref(handle), f"hw:{int(card)}".encode(), 0) < 0:
+            return 0
+        listing, elem, value = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+        try:
+            asound.snd_ctl_elem_list_malloc(ctypes.byref(listing))
+            asound.snd_ctl_elem_id_malloc(ctypes.byref(elem))
+            asound.snd_ctl_elem_value_malloc(ctypes.byref(value))
+            asound.snd_ctl_elem_list(handle, listing)
+            total = asound.snd_ctl_elem_list_get_count(listing)
+            asound.snd_ctl_elem_list_alloc_space(listing, total)
+            asound.snd_ctl_elem_list(handle, listing)
+            for index in range(total):
+                asound.snd_ctl_elem_list_get_id(listing, index, elem)
+                if asound.snd_ctl_elem_id_get_name(elem) != b"IEC958 Playback Switch":
+                    continue
+                asound.snd_ctl_elem_value_set_id(value, elem)
+                asound.snd_ctl_elem_value_set_boolean(value, 0, 1)
+                if asound.snd_ctl_elem_write(handle, value) >= 0:
+                    count += 1
+        finally:
+            if listing:
+                asound.snd_ctl_elem_list_free_space(listing)
+                asound.snd_ctl_elem_list_free(listing)
+            if elem:
+                asound.snd_ctl_elem_id_free(elem)
+            if value:
+                asound.snd_ctl_elem_value_free(value)
+            asound.snd_ctl_close(handle)
+    except Exception:
+        pass
+    return count
+
+
 def pick_alsa_device(audio_output: str, monitor_name: Optional[str], devices: Optional[List[Dict]] = None) -> Optional[str]:
     """The ALSA device for the setting, e.g. "plughw:0,7", or None. Never raises."""
     try:

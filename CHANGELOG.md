@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### USB DMX (ENTTEC DMX USB Pro) (2026-12-15)
+
+- **kSync now drives a plugged-in USB DMX box** (ENTTEC DMX USB Pro / DMXking ultraDMX protocol over `/dev/serial/by-id/`) alongside Art-Net on the network. Cues with an empty box address on universe 0 write ENTTEC Pro DMX frames at 57600 baud (repeating every second and at 40 Hz during fades), while cues naming an IP address or another universe stay on Art-Net only.
+- **MIDI no longer grabs the USB DMX port.** `find_serial_port()` skips `/dev/ttyUSB*` paths owned by USB DMX boxes, and `setup.sh` adds the user to `dialout` so the serial port can be opened without `sudo`.
+- **Settings and "Try it now" report the USB box** (e.g. "USB box plugged in" in Cue outputs, and a clear `dialout` permission error if the box cannot be opened).
+- Code: `src/protocols/dmx_handler.py`, `src/protocols/midi_handler.py`, `leader.py`, `setup.sh`, `static/js/app.js`, `cues.js`. Tests: `tests/test_protocol_schedule.py`, `tests/test_leader_transport.py`.
+
 ### Fixed: Videos Added After Startup Were Missing (2026-12-15)
 
 - **The list of videos was read once, at startup**, and again only after an upload or a conversion. A video copied into `media/` by other means stayed unknown, so the timeline said "No picture: this computer has no copy of the video" while it had one. The list now looks at the media folders every 10 seconds and reads them again when a video arrived, went or changed.
@@ -9,6 +16,7 @@
 ### Fixed: Sound on a Mini PC (2026-12-15)
 
 - **A mini PC never played sound.** With no sound server, GStreamer's automatic choice opens the first device of the first sound card, which on an AMD mini PC does not exist (its HDMI outputs are devices 3, 7, 8 and 9). "Sound comes out of" was saved but nothing read it. The player now asks each HDMI output which monitor hangs on it (the ELD the monitor sends back) and plays the main video's sound on the main display's HDMI. "Headphone" picks the analog jack. If none is found, it does what it did before. A Raspberry Pi is not touched. New: `src/video/audio_output.py`.
+- **The HDMI outputs also start muted.** The kernel turns every HDMI output's "IEC958 Playback Switch" off at boot, and a mini PC has neither a sound server nor `alsactl` to turn it on, so the sound reached the TV's socket and stopped. The player now turns those switches on when it sends sound to HDMI.
 
 ### Fixed: Sync Ticks on a Network Without Internet (2026-12-15)
 

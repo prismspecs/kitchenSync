@@ -168,7 +168,7 @@ class GstDriver(VideoDriver):
         """On a PC there is no sound server, so name the ALSA device the setting asks for.
         Sound must never stop the picture: any failure keeps the default sink."""
         try:
-            from video.audio_output import pick_alsa_device
+            from video.audio_output import pick_alsa_device, unmute_hdmi
             model = None
             try:
                 from ui.displays import read_outputs, main_output
@@ -189,6 +189,9 @@ class GstDriver(VideoDriver):
                 return
             sink.set_property("device", device)
             self.pipeline.set_property("audio-sink", sink)
+            if str(setting).strip().lower() != "headphone":
+                # HDMI outputs start muted at boot and nothing else turns them on.
+                unmute_hdmi(int(device.split(":", 1)[1].split(",")[0]))
             log_info(f"Gst: Sound to {device} ({model or setting})")
         except Exception as e:
             log_warning(f"Gst: Could not choose the sound device: {e}")
