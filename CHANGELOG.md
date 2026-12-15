@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed: Main-Grid Video Clips Stuttering & Timeline Display Picker (2026-12-15)
+
+- **Live video previews on the main grid stuttered and flashed back to thumbnails** on high-bitrate videos (`live.js`). Every animation frame hard-seeked whenever playback lagged more than `0.25 s` (faster than a 30–43 Mbps MP4 seek finishes, creating a seek loop), hid canvases during `readyState` seek dips, kept non-wallpaper `<video>` elements detached from the DOM, and redrew full-resolution canvases every frame. `live.js` (and `timeline.js` live-follow) now catch up smoothly via `playbackRate` nudging with a `3 s` hard-seek cooldown, retain the last painted frame across brief seeks, keep off-wallpaper `<video>` elements in an offscreen `.live-deck`, and skip redundant canvas blits.
+- **The timeline editor (`#/schedule`) now lists displays instead of devices** on the left-hand side (`timeline.js`, `displays.js`, `timeline.css`). Each display shows its monitor name and screen name underneath, so selecting a secondary display on a multi-display device switches the preview video, poster, title, and Advanced `Output` / `File` facts to that display.
+- Code: `src/remote/templates/static/js/live.js`, `displays.js`, `timeline.js`, `src/remote/templates/static/css/app.css`, `timeline.css`. Tests: `tests/test_web_ui_js.py`.
+
 ### Fixed: The Sync Record Filled a Pi's Card (2026-12-15)
 
 - **`logs/sync_deviation.csv` grew without end**, a row per sync tick, about 17 MB an hour of playing. On a Pi it had reached 237 MB of a card with 1.1 GB free. Past 20 MB it now moves to `sync_deviation.1.csv`, replacing the older part, and starts again, so the two files hold the newest 70-140 minutes and never more than 40 MB. A record already past the limit is moved aside when the player starts, and is gone at the next rollover.

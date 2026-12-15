@@ -263,7 +263,7 @@ const Displays = (() => {
     }
 
     return {
-        choose, chosenInWords, currentVideo, hasOwnVideos, isOffered, moments, pick, pickerHtml, pictures,
+        choose, chosenInWords, currentVideo, hasOwnVideos, isOffered, list, moments, name, pick, pickerHtml, pictures,
         setRule, settle, target, updatesFor, updatesForMain, videos,
     };
 })();

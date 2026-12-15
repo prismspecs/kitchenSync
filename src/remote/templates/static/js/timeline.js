@@ -8,7 +8,6 @@ const Timeline = (() => {
     const DRAG_THRESHOLD_PX = 4;
     const MAX_PX_PER_SECOND = 320;
     const LABEL_INSET_PX = 11;      // a cue's label starts this far left of its moment
-    const PICTURE_SLACK_SECONDS = 0.25;
     const UNDO_STEPS = 60;
     let schedule = null;            // what the leader sent: status, layers, cues, editable, osc_enabled
     let knowsLayers = false;        // older versions of kSync keep only the cues
@@ -25,7 +24,7 @@ const Timeline = (() => {
     let findMessage = '';           // why the last find failed, in the leader's words
     const blinking = new Set();     // bulbs asked to blink, waiting for the answer
 
-    let screenId = null;            // whose picture is shown
+    let displayKey = null;          // whose display picture is shown ("device_id\noutput")
     let selectedId = null;          // the cue whose form is open
     let selectedLayer = null;       // or the layer, by name
     let freshId = null;             // a new cue whose command nobody has touched
@@ -41,6 +40,10 @@ const Timeline = (() => {
     let editedField = null;
     let suppressClick = false;
     let pictureLinked = false;
+    let pictureSynced = false;
+    let pictureSeekAt = 0;
+    let pictureStarting = false;
+    let picturePlayAt = 0;
     let riding = true;              // a zoomed-in line scrolls along with the show
     let scrolledAt = 0;             // when this code, not a person, last scrolled
     let zoomAnchor = null;          // { x, time, at } during one turn of the wheel
@@ -62,8 +65,79 @@ const Timeline = (() => {
     const cuesOn = (name) => cues().filter((cue) => cue.lane === name);
     const writable = () => schedule?.editable !== false;
     const leader = () => screens().find((device) => roleKey(device.role) === 'leader') || null;
-    const screen = () => deviceById(screenId) || deviceById(leaderId);
     const playingNow = () => (transportRequest ? transportRequest.playing : showIsPlaying() ?? sentPlaying);
+
+    /* Every display across all screens, or the screen itself when it reports none. */
+    function displayEntries() {
+        const entries = [];
+        screens().forEach((device) => {
+            const attached = Displays.list(device);
+            if (attached.length) {
+                attached.forEach((display, index) => {
+                    entries.push({
+                        key: `${device.device_id}\n${display.output}`,
+                        device,
+                        deviceId: device.device_id,
+                        output: display.output,
+                        display,
+                        name: Displays.name(device, display.output),
+                        film: display.film || device.video_file || '',
+                        main: display.main !== false,
+                        index,
+                    });
+                });
+            } else {
+                entries.push({
+                    key: `${device.device_id}\n`,
+                    device,
+                    deviceId: device.device_id,
+                    output: '',
+                    display: null,
+                    name: screenName(device),
+                    film: device.video_file || '',
+                    main: true,
+                    index: 0,
+                });
+            }
+        });
+        return entries;
+    }
+
+    function activeDisplay() {
+        const entries = displayEntries();
+        if (displayKey) {
+            const direct = entries.find((entry) => entry.key === displayKey);
+            if (direct) return direct;
+            const splitAt = displayKey.indexOf('\n');
+            const oldId = splitAt >= 0 ? displayKey.slice(0, splitAt) : displayKey;
+            const output = splitAt >= 0 ? displayKey.slice(splitAt + 1) : '';
+            const nextId = typeof renamedTo === 'function' ? renamedTo(oldId) : null;
+            if (nextId) {
+                const renamed = entries.find((entry) => entry.deviceId === nextId && entry.output === output)
+                    || entries.find((entry) => entry.deviceId === nextId);
+                if (renamed) {
+                    displayKey = renamed.key;
+                    return renamed;
+                }
+            }
+        }
+        const leaderEntry = entries.find((entry) => entry.deviceId === leaderId && entry.main)
+            || entries.find((entry) => entry.deviceId === leaderId)
+            || entries[0];
+        if (leaderEntry) return leaderEntry;
+        const fallback = deviceById(leaderId);
+        return fallback ? {
+            key: `${fallback.device_id}\n`,
+            device: fallback,
+            deviceId: fallback.device_id,
+            output: '',
+            display: null,
+            name: screenName(fallback),
+            film: fallback.video_file || '',
+            main: true,
+            index: 0,
+        } : null;
+    }
 
     function setText(selector, text) {
         const el = find(selector);
@@ -609,9 +683,9 @@ const Timeline = (() => {
         `;
     }
 
-    /* The video of the chosen screen, if this computer has a copy. */
+    /* The video of the chosen display, if this computer has a copy. */
     function pictureFile() {
-        const file = screen()?.video_file;
+        const file = activeDisplay()?.film;
         return (state.leader_media || []).find((item) => item.name === file) || null;
     }
 
@@ -646,9 +720,11 @@ const Timeline = (() => {
         }
 
         measureLength();
+        const active = activeDisplay();
+        const entries = displayEntries();
         const key = JSON.stringify([
-            leaderId, screenId, length, writable(), schedule.osc_enabled, screen()?.video_file, Boolean(pictureFile()),
-            screens().map((device) => [device.device_id, device.label]),
+            leaderId, active?.key || '', length, writable(), schedule.osc_enabled, active?.film || '', Boolean(pictureFile()),
+            entries.map((item) => [item.key, item.name, screenName(item.device), item.film]),
         ]);
         if (!find('[data-tl-root]')) {
             builtKey = '';
@@ -667,20 +743,22 @@ const Timeline = (() => {
 
     function build() {
         const file = pictureFile();
-        const list = screens();
+        const active = activeDisplay();
+        const entries = displayEntries();
         previewing = false;
         view.innerHTML = `
             <section class="tl" data-tl-root>
                 <h1 class="sr-only">Timeline</h1>
                 <div class="tl-stage">
                     <div class="tl-clock" data-tl-clock aria-hidden="true"></div>
-                    ${list.length > 1 ? `
-                        <nav class="tl-screens" aria-label="Screens">
-                            ${list.map((device) => `
-                                <button type="button" data-tl="screen" data-id="${esc(device.device_id)}"
-                                        aria-pressed="${device.device_id === screen()?.device_id}">
+                    ${entries.length > 1 ? `
+                        <nav class="tl-screens" aria-label="Displays">
+                            ${entries.map((item) => `
+                                <button type="button" data-tl="screen" data-key="${esc(item.key)}" data-device="${esc(item.deviceId)}"
+                                        aria-pressed="${item.key === active?.key}">
                                     <span class="dot" aria-hidden="true"></span>
-                                    <span><span>${esc(screenName(device))}</span>
+                                    <span><span>${esc(item.name)}</span>
+                                    ${item.display ? `<small class="tl-screen-host">${esc(screenName(item.device))}</small>` : ''}
                                     <small data-tl-screen-note></small></span>
                                 </button>
                             `).join('')}
@@ -689,10 +767,10 @@ const Timeline = (() => {
                     <div class="tl-picture">
                         ${file ? `
                             <video data-tl-video muted loop playsinline preload="auto" tabindex="-1"
-                                   poster="${esc(thumbnailUrl(screen()))}"
+                                   poster="${esc(thumbnailUrl(active?.device, active?.film))}"
                                    src="/api/media/download?filename=${encodeURIComponent(file.name)}"></video>
                         ` : `<div class="tl-nopicture"><p>No picture: this computer has no copy of the video.</p>
-                            ${copyOfferHtml(screen()?.video_file, screen())}</div>`}
+                            ${copyOfferHtml(active?.film, active?.device)}</div>`}
                         <div class="tl-picture-controls">
                             <button class="btn" type="button" data-tl="preview" ${file ? '' : 'hidden'}></button>
                             <button class="btn" type="button" data-tl="follow" hidden>Back to the show</button>
@@ -743,16 +821,17 @@ const Timeline = (() => {
         renderLine();
     }
 
-    /* Beside the picture: the chosen cue or layer, or else the chosen screen. */
+    /* Beside the picture: the chosen cue or layer, or else the chosen display. */
     function renderSide() {
         const side = find('[data-tl-side]');
         if (!side) return;
         editedField = null;
         const cue = cueById(selectedId);
         const layer = layerNamed(selectedLayer);
+        const active = activeDisplay();
         if (layer && !cue && layer.protocol === 'wiz' && findState === 'not yet' && knowsBulbs()) window.setTimeout(findBulbs, 0);
         side.innerHTML = cue ? cueFormHtml(cue) : layer ? layerFormHtml(layer) : `
-            <h2 class="tl-title">${esc(screenName(screen()))}</h2>
+            <h2 class="tl-title">${esc(active?.name || screenName(active?.device))}</h2>
             <p class="tl-sentence" data-tl-sentence></p>
             <dl class="tl-facts adv" data-tl-facts></dl>
         `;
@@ -1124,24 +1203,29 @@ const Timeline = (() => {
         play.disabled = !source?.online || !connected;
 
         view.querySelectorAll('[data-tl="screen"]').forEach((button) => {
-            const device = deviceById(button.dataset.id);
+            const device = deviceById(button.dataset.device);
             if (!device) return;
             button.querySelector('.dot').className = `dot dot-${statusKey(device)}`;
             const text = roleKey(device.role) === 'collaborator' && device.online && document.documentElement.dataset.mode === 'advanced'
                 ? `${statusLabel(device)}, ${fmtDeviation(device.sync_deviation)}` : statusLabel(device);
-            const small = button.querySelector('small');
-            if (small.textContent !== text) small.textContent = text;
+            const small = button.querySelector('[data-tl-screen-note]');
+            if (small && small.textContent !== text) small.textContent = text;
         });
 
-        const device = screen();
+        const active = activeDisplay();
+        const device = active?.device;
         if (device && find('[data-tl-sentence]')) {
-            setText('[data-tl-sentence]', sentence(device));
+            setText('[data-tl-sentence]', sentence(active));
             const facts = [
+                ...(active.display ? [
+                    ['Screen', screenName(device)],
+                    ['Output', `${active.output}, ${Number(active.display.width)}×${Number(active.display.height)}`],
+                ] : []),
                 ['Role', roleKey(device.role)],
                 ['Address', device.ip],
                 ['Drift', roleKey(device.role) === 'collaborator' ? fmtDeviation(device.sync_deviation) : 'Keeps time'],
                 ['Sync method', device.config?.values?.sync_mode || '—'],
-                ['File', videoLabel(device.video_file)],
+                ['File', videoLabel(active.film)],
             ].map(([name, value]) => `<div><dt>${name}</dt><dd title="${esc(value)}">${esc(value)}</dd></div>`).join('');
             const list = find('[data-tl-facts]');
             if (list.innerHTML !== facts) list.innerHTML = facts;
@@ -1152,10 +1236,12 @@ const Timeline = (() => {
         drawDrift();
     }
 
-    function sentence(device) {
+    function sentence(entry) {
+        const device = entry?.device;
+        if (!device) return '';
         if (!device.online) return 'Not answering. Check its power and network cable.';
         const count = cues().filter((cue) => cue.time <= length).length;
-        const video = videoTitle(device.video_file);
+        const video = videoTitle(entry.film);
         const playing = showIsPlaying();
         const start = playing === null ? `${video}.` : playing ? `Playing ${video}.` : `Ready to play ${video}.`;
         if (roleKey(device.role) === 'leader') {
@@ -1230,27 +1316,72 @@ const Timeline = (() => {
 
     function steerPicture(video, onShow) {
         if (!video || !pictureLinked) return;
-        if (onShow || previewing) {
-            if (video.paused) video.play().catch(() => {});
-        } else if (!video.paused) {
-            video.pause();
+        const active = activeDisplay();
+        const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+        const together = active?.device?.displays?.mode === 'separate' && active?.device?.displays?.loop === 'together';
+        const ended = onShow && together && !active.main && dur > 0 && playhead >= dur;
+        const target = ended ? Math.max(0, dur - 0.05) : (dur > 0 ? playhead % dur : playhead);
+
+        if (onShow && !ended) {
+            const now = performance.now();
+            if (video.paused && !pictureStarting && now - picturePlayAt >= 500) {
+                pictureStarting = true;
+                picturePlayAt = now;
+                Promise.resolve(video.play()).catch(() => {}).finally(() => { pictureStarting = false; });
+            }
+            if (video.seeking || !dur) return;
+            let err = target - (video.currentTime % dur);
+            if (err > dur / 2) err -= dur;
+            if (err < -dur / 2) err += dur;
+            if (!pictureSynced || (Math.abs(err) > 2.0 && now - pictureSeekAt >= 3000)) {
+                if (video.playbackRate !== 1) video.playbackRate = 1;
+                pictureSynced = true;
+                pictureSeekAt = now;
+                video.currentTime = target;
+                return;
+            }
+            const desiredRate = Math.abs(err) <= 0.12
+                ? 1
+                : Math.round(clamp(1 + err * 0.4, 0.85, 1.25) * 20) / 20;
+            if (video.playbackRate !== desiredRate) video.playbackRate = desiredRate;
+            return;
         }
-        if (previewing && !onShow) return;
-        const off = Math.abs(video.currentTime - playhead);
-        const apart = Math.min(off, Math.abs(video.duration - off));
-        if (!video.seeking && apart > (onShow ? PICTURE_SLACK_SECONDS : 0.02)) video.currentTime = playhead;
+
+        if (video.playbackRate !== 1) video.playbackRate = 1;
+        pictureSynced = false;
+        if (previewing && !onShow) {
+            if (video.paused && !pictureStarting) {
+                pictureStarting = true;
+                Promise.resolve(video.play()).catch(() => {}).finally(() => { pictureStarting = false; });
+            }
+            return;
+        }
+        if (!video.paused) video.pause();
+        const off = Math.abs(video.currentTime - target);
+        const apart = dur ? Math.min(off, Math.abs(dur - off)) : off;
+        if (!video.seeking && apart > (ended ? 0.1 : 0.02)) video.currentTime = target;
     }
 
     function bindPicture() {
         const video = find('[data-tl-video]');
         pictureLinked = false;
+        pictureSynced = false;
+        pictureSeekAt = 0;
+        pictureStarting = false;
+        picturePlayAt = 0;
         if (!video) return;
         video.addEventListener('loadedmetadata', () => {
             // A copy with another length is another video. Moving it would show
             // the wrong moment for every cue.
-            pictureLinked = Math.abs(video.duration - length) < 0.25;
+            const active = activeDisplay();
+            const reported = Number(pictureFile()?.duration)
+                || Number((active?.device?.media || []).find((item) => item.name === active?.film)?.duration)
+                || 0;
+            const expected = active?.main && active?.deviceId === leaderId ? length : (reported || length);
+            pictureLinked = Math.abs(video.duration - expected) < 0.25;
             find('[data-tl="preview"]').hidden = !pictureLinked;
         });
+        video.addEventListener('seeked', () => { pictureSeekAt = performance.now(); });
         video.addEventListener('error', () => {
             pictureLinked = false;
             find('[data-tl="preview"]').hidden = true;
@@ -1267,7 +1398,11 @@ const Timeline = (() => {
         previewing = !previewing;
         following = false;
         const video = find('[data-tl-video]');
-        if (previewing && video) video.currentTime = playhead;
+        if (previewing && video) {
+            video.playbackRate = 1;
+            const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+            video.currentTime = dur ? playhead % dur : playhead;
+        }
     }
 
     /* Drift is measured by the screen every two seconds. Keep one pass of the video. */
@@ -1284,7 +1419,8 @@ const Timeline = (() => {
     function drawDrift() {
         const lane = find('[data-tl-drift]');
         if (!lane) return;
-        const points = drift.filter((item) => item.screen === screen()?.device_id).sort((a, b) => a.at - b.at);
+        const deviceId = activeDisplay()?.deviceId;
+        const points = drift.filter((item) => item.screen === deviceId).sort((a, b) => a.at - b.at);
         lane.hidden = points.length < 2;
         find('[data-tl-drift-name]').hidden = lane.hidden;
         // Full height is one 25 fps frame either way.
@@ -1473,7 +1609,7 @@ const Timeline = (() => {
                 follow();
                 sendTransport(sentPlaying).then(refresh);
             },
-            screen: () => { screenId = button.dataset.id; selectedId = null; render(); },
+            screen: () => { displayKey = button.dataset.key; selectedId = null; selectedLayer = null; render(); },
             preview: togglePreview,
             follow,
             add: () => addCue(),

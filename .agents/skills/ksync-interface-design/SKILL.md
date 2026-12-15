@@ -86,6 +86,8 @@ References they chose, and what they liked in each:
 | 2026-12-15 | In the settings "ks-" stands fixed in front of the Name field, so no name can break the rule. A rename follows the screen: the old tile goes, the page and the unsaved timeline move along | Agent |
 | 2026-12-15 | Where it says "No picture" or "No preview" because this computer has no copy, a button says "Copy it from <screen>" (the size shows in Advanced). Copying shows "Copying from <screen>: 42%". A refusal or failure is a sentence next to the button | Owner asked ("a button that says download it"); Agent chose the wording |
 | 2026-12-15 | A button, not a copy made by itself: videos are 400-600 MB and this computer's disk is nearly full | Owner asked; Agent chose a button over copying by itself, because videos are large |
+| 2026-12-15 | On `#/schedule` the left-hand list shows individual displays (by monitor name, with the screen name beneath) rather than devices, so multi-display screens can preview each display's video | Owner |
+| 2026-12-15 | Main-grid live video clips use smooth playback-rate nudging with a seek cooldown, frame retention across brief seeks, and an offscreen DOM deck so high-bitrate videos play smoothly without seek-stuttering or flashing back to thumbnails | Agent |
 
 ## Look
 

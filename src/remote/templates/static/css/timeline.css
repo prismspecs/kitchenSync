@@ -69,7 +69,7 @@ body[data-route="schedule"] .view {
 }
 
 .tl-screens {
-    flex: 0 0 170px;
+    flex: 0 0 184px;
     display: flex;
     flex-direction: column;
     max-height: 420px;
@@ -81,7 +81,7 @@ body[data-route="schedule"] .view {
     align-items: center;
     gap: 14px;
     min-height: 56px;
-    padding: 4px 0;
+    padding: 6px 0;
     border: 0;
     background: none;
     color: var(--muted);
@@ -101,6 +101,10 @@ body[data-route="schedule"] .view {
     font-weight: 400;
     line-height: 17px;
     color: var(--muted);
+}
+
+.tl-screens small.tl-screen-host {
+    color: var(--faint);
 }
 
 .tl-screens button:hover,
