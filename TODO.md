@@ -40,6 +40,6 @@ cleanup execution follows `docs/CLEANUP_REPORT.md`.
 - [ ] Bulbs (WiZ smart bulbs) layer, built 2026-12-15 and tried from a computer on two
       bulbs. Still to do: a show on a Pi leader with real bulbs, and a leader running
       its own kSync hotspot (the bulbs would have to join it). `docs/SMART_LIGHTS.md`.
-- [ ] DMX: ENTTEC DMX USB Pro (and compatible) USB DMX support added alongside Art-Net (2026-12-15); verify against the live Wild Wash 132 LED fixture on `ks-pc-dd99` and against a real Art-Net box. Generic Open DMX (unbuffered FTDI) sticks are not supported.
+- [ ] DMX: ENTTEC DMX USB Pro verified live on `ks-pc-dd99` with a Stairville Wild Wash 132 LED (`6ch` mode, 2026-12-15); Art-Net still needs verification against a real Art-Net box. Generic Open DMX (unbuffered FTDI) sticks are not supported.
 - [ ] MIDI: only the Arduino box is supported, and it ignores control changes. A normal USB MIDI interface would need `python-rtmidi` and a choice of port.
   - [ ] PCs have no device tree, so `pi_model` is empty. The web UI shows no model, and auto-transcode falls back to HEVC, which is fine on AMD. The proper fix is ROADMAP A0 (`platform` + `decode_profile`).

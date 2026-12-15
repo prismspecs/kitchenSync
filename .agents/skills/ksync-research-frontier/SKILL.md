@@ -94,7 +94,9 @@ evidence discipline → `ksync-research-methodology`.
   software, on one machine, OSC cues left within 20 ms of the position the leader
   reported (one loop of the 20 ms cue thread). That says nothing about the light.
   DMX over Art-Net exists since the same day, tested against a program that listens, not
-  against a lamp.
+  against a lamp; USB DMX (ENTTEC DMX USB Pro) was verified live against a lamp on
+  2026-12-15 (`ks-pc-dd99` + Stairville Wild Wash 132 LED in `6ch` mode), though neither
+  has been filmed/timed against picture yet.
 - **Why interesting**: events inherit video-sync quality — a cluster firing relays/
   MIDI within ~10ms of picture across 20 nodes is a real capability gap in open
   tooling.

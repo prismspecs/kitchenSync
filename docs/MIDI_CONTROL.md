@@ -96,6 +96,13 @@ channels of a universe are sent, again every second, and 40 times a second durin
 fade. A value stays until another cue changes it, **also after Stop**. If a light desk
 sends to the same universe, the two will fight; give kSync a universe of its own.
 
+Verified live with an ENTTEC DMX USB Pro driving a Stairville Wild Wash 132 LED in
+`6ch` mode (`Dimmer, Strobe, R, G, B, Sound`). Make sure the fixture's DMX start
+address matches the layer's **DMX channel** (e.g. `a200` on the lamp → `200` in the
+layer) and enter comma-separated levels for multi-channel fixtures (such as
+`255, 0, 255, 255, 255, 0` for full white or `255, 0, 255, 0, 0, 0` for red in
+`6ch` mode).
+
 ## MIDI Message Format
 
 For relay control, we use **MIDI Note On/Off** messages with **note-based addressing**:
