@@ -2112,7 +2112,7 @@ document.addEventListener('drop', (event) => {
     zone.classList.remove('is-dragging');
     if (zone.classList.contains('is-disabled')) return;
     const file = event.dataTransfer?.files?.[0];
-    if (file) startUpload(zone.dataset.device, file);
+    if (file) startUpload(zone.dataset.uploadZone, file);
 });
 
 // Do not leave an Advanced tab open once its button is gone.

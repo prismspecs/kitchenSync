@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed: Dropping a Video on a Screen's Page (2026-12-15)
+
+- **Dropping a video on "Drop a video here" did nothing**, and had never worked: the page looked for the screen's name on the wrong attribute, found none, and stopped without a word. "Choose a file" was not affected. One line in `static/js/app.js`.
+
 ### A Quiet Boot with the kSync Logo on Mini PCs (2026-12-15)
 
 - **Mini PCs no longer show the GRUB menu or any boot text.** From the PC maker's logo to the film, the screen shows the kSync idle screen saying "Starting", then "Awaiting command". Esc right after the maker's logo still opens the boot menu, and Esc during the splash shows the boot messages. Raspberry Pis are unchanged.
