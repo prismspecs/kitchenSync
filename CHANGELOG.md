@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fix: Screens with a Display Showed No Video After the Subtitles Update (2026-12-15)
+
+- **The GL video sink took text instead of video** (`gst_driver.py`). It was built with "ghost the unlinked pad", and the subtitle overlay's text input, left unlinked, became the bin's input. playbin then found no decoder that fitted, and a Pi 4 fell back to `fakesink`, so it played to nothing. The input is now named and ghosted by hand. `tests/test_gst_sink.py` builds the real sinks in a fresh Python and checks that video reaches the overlay; the earlier tests replaced GStreamer and could not see this.
+
 ### Subtitles: Whisper, Rendering on the Screens, and Web UI Controls (2026-12-15)
 
 - **Subtitles can be made, sent and shown.** `src/subtitles/transcribe.py` runs Whisper (installed into a venv by `tools/setup_whisper.sh`) on a video and writes `<video>.<language>.srt` beside it, reporting progress as JSON lines. Screens draw the file over the video (`src/video/subtitle_control.py`, `gst_driver.py`, `displays_driver.py`; parsing in `src/subtitles/`), per display for screens with a video each. The config keys are `subtitles_on`, `subtitle_file` and `display_subtitles`; an update holding only those keys applies live, with no restart, and any other key still restarts the screen.

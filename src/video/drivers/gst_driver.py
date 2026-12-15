@@ -401,17 +401,22 @@ class GstDriver(VideoDriver):
                 if self.video_width > 0 and self.video_height > 0:
                     # Use videoscale + capsfilter to FORCE the window size at the GStreamer level
                     bin_desc = (
-                        f"videoconvert ! {crop_str}videoscale ! "
+                        f"videoconvert name=input ! {crop_str}videoscale ! "
                         f"capsfilter caps=\"video/x-raw, width={self.video_width}, height={self.video_height}\" ! "
                         f"{text_str}glupload ! glcolorconvert ! glimagesink name=sink"
                     )
                 else:
                     # High-performance zero-copy path without CPU scaling overhead
                     bin_desc = (
-                        f"videoconvert ! {crop_str}{text_str}glupload ! glcolorconvert ! glimagesink name=sink"
+                        f"videoconvert name=input ! {crop_str}{text_str}glupload ! glcolorconvert ! glimagesink name=sink"
                     )
-                sink_bin = Gst.parse_bin_from_description(bin_desc, True)
+                # The input is named, not left to "ghost the unlinked pad": the
+                # textoverlay's text input is unlinked too, and when it became the
+                # bin's input no video decoder fitted (2026-12-15, Pi 4 fell back
+                # to fakesink).
+                sink_bin = Gst.parse_bin_from_description(bin_desc, False)
                 if sink_bin:
+                    sink_bin.add_pad(Gst.GhostPad.new("sink", sink_bin.get_by_name("input").get_static_pad("sink")))
                     self._crop = sink_bin.get_by_name("crop") if crop_str else None
                     self._show_in_window(sink_bin.get_by_name("sink"))
                     self._use_text_overlay(sink_bin.get_by_name("subtitles"))
