@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=kSync
+Description=The kSync idle screen saying Starting, shown while a mini PC boots.
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/ksync
+ScriptFile=/usr/share/plymouth/themes/ksync/ksync.script

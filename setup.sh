@@ -36,11 +36,12 @@ if [ "$PLATFORM" = pc ]; then
     #    iw shows whether the WiFi chip supports AP (hotspot) mode
     #  - avahi-daemon: reach the node as <hostname>.local, like the Pis
     #  - python3-venv: the .venv below; ffmpeg: media conversion and ffprobe
+    #  - plymouth: the kSync boot splash (step 12)
     PC_PACKAGES=(
         gstreamer1.0-gl gstreamer1.0-x gstreamer1.0-alsa libgl1-mesa-dri
         mesa-va-drivers vainfo
         network-manager wpasupplicant dnsmasq-base iptables rfkill polkitd iw
-        avahi-daemon python3-venv ffmpeg
+        avahi-daemon python3-venv ffmpeg plymouth
     )
     if [ "$HAS_AMD_GPU" = yes ]; then
         PC_PACKAGES+=(xserver-xorg-video-amdgpu)
@@ -176,6 +177,17 @@ CURRENT_USER=$(whoami)
 INSTALL_DIR=$(pwd)
 VENV_PYTHON="$VENV_DIR/bin/python3"
 
+# [PC] The boot splash (step 12) hands the screen straight to X: Plymouth lets
+# go of the display just before X starts, and quits once X is showing its
+# picture. Both run as root ("+") and may fail ("-"): Plymouth only runs at
+# boot, not when the service restarts. Both lines stay empty on a Pi.
+SPLASH_BEFORE_X=""
+SPLASH_AFTER_X=""
+if [ "$PLATFORM" = pc ]; then
+    SPLASH_BEFORE_X="ExecStartPre=-+/usr/bin/plymouth deactivate"
+    SPLASH_AFTER_X="ExecStartPre=-+/usr/bin/plymouth quit --retain-splash"
+fi
+
 # Create a clean service file with dynamic paths
 sudo tee /etc/systemd/system/kitchensync.service <<EOF
 [Unit]
@@ -192,7 +204,9 @@ Environment=PYTHONPATH=$INSTALL_DIR/src
 Environment=DISPLAY=:0
 Environment=XAUTHORITY=/home/$CURRENT_USER/.Xauthority
 # Ensure the node can start X if it's not already running
+$SPLASH_BEFORE_X
 ExecStartPre=$INSTALL_DIR/tools/start_x.sh
+$SPLASH_AFTER_X
 # Launch the universal bootstrapper
 ExecStart=$VENV_PYTHON kitchensync.py
 Restart=always
@@ -342,6 +356,61 @@ EOF
     echo "      Reach it as $(hostname).local, or check your router."
 fi
 
+# 12. [PC] Quiet Boot with the kSync Splash
+# No GRUB menu and no boot text: from the firmware logo until the film, the
+# screen shows the kSync idle screen saying "Starting" (tools/boot-splash,
+# drawn by Plymouth), then the idle screen itself. Press Esc just after the
+# firmware logo for the GRUB menu, or during the splash for the boot messages.
+if [ "$PLATFORM" = pc ]; then
+    echo "Setting up the quiet boot and kSync splash..."
+    # GRUB: no menu, no kernel messages, no text cursor. This replaces Debian's
+    # GRUB_CMDLINE_LINUX_DEFAULT ("quiet"); add any kernel options of your own
+    # to GRUB_CMDLINE_LINUX in /etc/default/grub instead.
+    sudo mkdir -p /etc/default/grub.d
+    sudo tee /etc/default/grub.d/ksync.cfg >/dev/null <<'EOF'
+# Written by kSync setup.sh: boot straight to the kSync splash.
+# The menu still opens if Esc is pressed (or Shift held) during the 1-second wait.
+GRUB_TIMEOUT=1
+GRUB_TIMEOUT_STYLE=hidden
+GRUB_CMDLINE_LINUX_DEFAULT="quiet splash loglevel=3 vt.global_cursor_default=0"
+EOF
+    # Debian's GRUB prints "Loading Linux ..." unless this switch is on. It is a
+    # config file, so package upgrades keep the change.
+    if [ -f /etc/grub.d/10_linux ]; then
+        sudo sed -i 's/^quiet_boot="0"$/quiet_boot="1"/' /etc/grub.d/10_linux
+    fi
+    if [ -x /usr/sbin/update-grub ]; then
+        sudo update-grub
+    else
+        echo "WARNING: update-grub not found; the boot menu is unchanged."
+    fi
+
+    # The splash goes into the initramfs, so it shows from Linux's first second.
+    SPLASH_DIR=/usr/share/plymouth/themes/ksync
+    sudo install -d "$SPLASH_DIR"
+    sudo install -m 644 "$INSTALL_DIR/tools/boot-splash/ksync.plymouth" \
+        "$INSTALL_DIR/tools/boot-splash/ksync.script" \
+        "$INSTALL_DIR/tools/boot-splash/splash.png" "$SPLASH_DIR/"
+    sudo plymouth-set-default-theme ksync
+    echo "Rebuilding the initramfs (takes a minute)..."
+    sudo update-initramfs -u
+
+    # Plymouth normally quits at the end of boot, which would drop the screen
+    # to the text console before X is up. kitchensync.service ends the splash
+    # itself once X has it (step 7); this holds Plymouth's own quit until then.
+    # If X fails to start, that quit still runs and shows the boot messages.
+    sudo mkdir -p /etc/systemd/system/plymouth-quit.service.d
+    sudo tee /etc/systemd/system/plymouth-quit.service.d/ksync.conf >/dev/null <<'EOF'
+# Written by kSync setup.sh: end the boot splash only after kSync has started X.
+[Unit]
+After=kitchensync.service
+EOF
+    # X runs on the first console, where the splash is (tools/start_x.sh), so
+    # no login prompt there. Ctrl+Alt+F2 still gives one.
+    sudo systemctl disable getty@tty1.service
+    sudo systemctl daemon-reload
+fi
+
 echo "-------------------------------------------------------"
 echo "Setup Complete! Please REBOOT for changes to take effect."
 echo "Upon reboot, the node will automatically:"
@@ -350,5 +419,6 @@ echo " 2. Search for ksync.ini on USB root"
 echo " 3. Assume the configured Role (Leader/Collaborator/Bystander)"
 if [ "$PLATFORM" = pc ]; then
     echo "Check hardware decode after the reboot with: vainfo"
+    echo "Boot menu: press Esc just after the firmware logo."
 fi
 echo "-------------------------------------------------------"

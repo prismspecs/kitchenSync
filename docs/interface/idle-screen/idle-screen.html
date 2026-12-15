@@ -2,7 +2,9 @@
 <!-- Source of src/ui/assets/idle-screen.png, the picture a screen shows when no
      film is playing. To change it: edit, open at 1920x1080 with a device scale of
      2, and screenshot to that file (3840x2160). Black, so the room stays dark and
-     the edges vanish on screens that are not 16:9. -->
+     the edges vanish on screens that are not 16:9.
+     With ?state=Starting it is the mini PC boot splash instead,
+     tools/boot-splash/splash.png, rendered the same way. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -22,5 +24,9 @@
     <div class="line"></div>
     <div class="stop"></div>
     <div class="state">Awaiting command</div>
+    <script>
+        const state = new URLSearchParams(location.search).get("state");
+        if (state) document.querySelector(".state").textContent = state;
+    </script>
 </body>
 </html>

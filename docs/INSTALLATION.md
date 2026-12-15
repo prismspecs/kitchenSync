@@ -49,9 +49,26 @@ On a PC, `setup.sh` also does the following:
   hardware decode, GStreamer GL/X sinks, NetworkManager, avahi, ffmpeg);
 - turns on amdgpu TearFree and turns off screen blanking;
 - auto-mounts USB sticks at `/media/usb-<name>`;
-- hands the network from ifupdown to NetworkManager.
+- hands the network from ifupdown to NetworkManager;
+- hides the boot menu and boot text behind the kSync boot splash (below).
 
 After the reboot the PC may get a new IP address; reach it as `<hostname>.local`.
+
+**Boot screen.** After the PC maker's logo the screen goes black for a second,
+then shows the kSync idle screen saying "Starting", then the same screen saying
+"Awaiting command", then the film. No menu or text appears. The PC maker's logo
+comes from the firmware; some BIOS setups can turn it off, but Linux can't
+replace it.
+- **Boot menu:** press Esc during the black second after the maker's logo.
+- **Boot messages:** press Esc while "Starting" shows.
+- **Keyboard login:** Ctrl+Alt+F2 (the first console belongs to the picture).
+- **If X fails to start**, the splash ends and the boot messages show instead.
+- **Parts:** the picture is `tools/boot-splash/splash.png`, rendered from
+  `docs/interface/idle-screen/idle-screen.html?state=Starting`. Plymouth draws
+  it (`tools/boot-splash/ksync.script`). `setup.sh` step 12 installs it and
+  quiets GRUB (`/etc/default/grub.d/ksync.cfg`). `kitchensync.service` and
+  `tools/start_x.sh` hand the picture from Plymouth to X.
+- **Changed the picture?** Run `./setup.sh` again; it rebuilds the initramfs.
 
 **Verify hardware decode** after the reboot:
 ```bash

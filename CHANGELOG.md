@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### A Quiet Boot with the kSync Logo on Mini PCs (2026-12-15)
+
+- **Mini PCs no longer show the GRUB menu or any boot text.** From the PC maker's logo to the film, the screen shows the kSync idle screen saying "Starting", then "Awaiting command". Esc right after the maker's logo still opens the boot menu, and Esc during the splash shows the boot messages. Raspberry Pis are unchanged.
+- The picture stays on screen from Plymouth to X, with no console text between. `kitchensync.service` releases Plymouth's hold on the display before X starts and ends it once X is up. X now starts on the first console with `-background none`, so it takes over the splash as it is. If X fails, Plymouth quits as before and shows the boot messages.
+- `setup.sh` step 12 [PC]: installs `plymouth` and the theme in `tools/boot-splash/`, hides the GRUB menu (`/etc/default/grub.d/ksync.cfg`, kernel `quiet splash loglevel=3 vt.global_cursor_default=0`, Debian's "Loading Linux" lines off), and turns off the tty1 login prompt (Ctrl+Alt+F2 still has one). A small change to `tools/start_x.sh` puts X on vt1 only where the kSync splash is installed.
+- On a PC with two displays, each shows the whole splash, fitted the way the idle screen is. Plymouth otherwise centres a smaller display inside the larger one's picture, so the smaller display would show a crop.
+- Not yet tried on hardware.
+
 ### Screen Names Start With ks- (2026-12-15)
 
 - **Behaviour change: every screen's name (`device_id`) starts with `ks-`.** A screen nobody named is `ks-pc-` or `ks-pi-` plus four characters of its hardware: the end of the network card's address on a PC, of the serial number on a Pi. The mini PC `pi-a0dd99` becomes `ks-pc-dd99`.

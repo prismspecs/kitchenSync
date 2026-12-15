@@ -51,6 +51,8 @@ References they chose, and what they liked in each:
 | 2026-12-14 | The main page is the grid of screens with video thumbnails | Owner |
 | 2026-12-14 | Wallpaper on the main page only. Settings and editing sit on plain paper | Agent |
 | 2026-12-14 | A device loops its last film from boot, even if its TV is switched on later. With nothing to play, the TV shows the kSync logo and "Awaiting command" | Owner |
+| 2026-12-15 | Mini PCs boot with no menu and no text, showing a kSync logo: "super professional" | Owner |
+| 2026-12-15 | That boot splash is the idle screen saying "Starting", in the same place, so the screen only changes its words when kSync is up | Agent |
 | 2026-12-14 | Cue outputs (OSC, MIDI, ...) have no on/off settings. The timeline and what is plugged in decide; the settings page reports it in one group | Owner |
 | 2026-12-14 | Settings run from everyday to specialist. Specialist ones (sync method, installation name, direct cable address, ...) have their own Advanced tab | Owner |
 | 2026-12-14 | Nobody is told to restart anything. A saved setting restarts kSync on that device by itself | Owner asked why OSC needed it; Agent applied it to every setting |
@@ -134,6 +136,11 @@ hides the edges on screens that are not 16:9. Source
 `docs/interface/idle-screen/idle-screen.html`, shipped as
 `src/ui/assets/idle-screen.png`, shown by `src/ui/screen_keeper.py`. A
 `desktop-background.png` on the USB stick replaces it.
+
+On mini PCs the boot splash is the same page with `?state=Starting`
+(`tools/boot-splash/splash.png`, drawn by Plymouth). Change the idle screen and
+the splash together, so the picture doesn't jump when kSync starts. The
+custom USB picture does not replace the splash.
 
 ## Simple and Advanced
 
