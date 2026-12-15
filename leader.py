@@ -26,9 +26,10 @@ sys.path.insert(0, str(Path(__file__).parent / "src"))
 
 from config.manager import ConfigManager
 from video import get_video_driver
+from video.subtitle_control import apply_subtitles, attach_subtitles, is_subtitle_only_update
 from video.driver import PlayerState
 from video.drivers.gst_driver import get_pi_model
-from video.file_manager import VideoFileManager, is_film_name
+from video.file_manager import VideoFileManager, is_film_name, is_subtitle_name
 from networking.communication import SyncBroadcaster, CommandManager
 from networking.media_send import handle_send_request
 from networking.transfers import start_once
@@ -114,6 +115,7 @@ class LeaderPi:
                 sys.exit(1)
 
         self.video_driver_name = driver_name
+        attach_subtitles(self.video_player, self.config, self.video_manager.find_subtitle_file)
 
         # Initialize Networking
         self.sync_broadcaster = SyncBroadcaster(
@@ -637,13 +639,15 @@ class LeaderPi:
 
         filename = msg.get("filename")
         source_url = msg.get("source_url")
-        if not is_film_name(filename) or not source_url:
+        if not (is_film_name(filename) or is_subtitle_name(filename)) or not source_url:
             return
         safe_name = filename
 
         def download_task():
             host = addr[0]
             target_path = os.path.join(self.video_manager.get_primary_video_dir(), safe_name)
+            if is_subtitle_name(safe_name) and os.path.exists(target_path):
+                os.remove(target_path)  # small and often edited: never resume, always fetch whole
             self._send_transfer_progress(safe_name, "downloading", host)
 
             try:
@@ -687,6 +691,8 @@ class LeaderPi:
                                     percent=percent, bytes_done=downloaded, total=total_size,
                                 )
 
+                if is_subtitle_name(safe_name):
+                    apply_subtitles(self.video_player, self.config)  # read the new file
                 self.video_manager.trigger_background_scan(force=True)
                 self._handle_file_list_request(msg, addr)
                 self._send_transfer_progress(
@@ -930,6 +936,17 @@ class LeaderPi:
 
         before = settings()
         self.config.clean_and_save_config("ksync.ini", updates, role="leader")
+
+        # Subtitles change on the running player; nothing else needs to restart.
+        if is_subtitle_only_update(updates):
+            apply_subtitles(self.video_player, self.config)
+            self.command_manager.send_command({
+                "type": "config_update_result",
+                "device_id": self.config.device_id,
+                "status": "ok",
+                "requires_restart": False,
+            }, target_pi=None)
+            return
         after = settings()
         changed = sorted(key for key in after if after[key] != before.get(key))
 

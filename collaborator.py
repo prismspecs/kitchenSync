@@ -21,8 +21,9 @@ sys.path.insert(0, str(Path(__file__).parent / "src"))
 
 from config.manager import ConfigManager
 from video import get_video_driver
+from video.subtitle_control import apply_subtitles, attach_subtitles, is_subtitle_only_update
 from video.drivers.gst_driver import get_pi_model
-from video.file_manager import VideoFileManager, is_film_name
+from video.file_manager import VideoFileManager, is_film_name, is_subtitle_name
 from networking.communication import CommandListener, SyncReceiver
 from networking.media_send import handle_send_request
 from networking.transfers import start_once
@@ -85,6 +86,7 @@ class CollaboratorPi:
             sys.exit(1)
 
         self.video_driver_name = driver_name
+        attach_subtitles(self.video_player, self.config, self.video_manager.find_subtitle_file)
 
         # Initialize Protocols (MIDI/OSC)
         self.midi_manager = None
@@ -350,7 +352,18 @@ class CollaboratorPi:
         
         # Save to ksync.ini (Universal)
         self.config.clean_and_save_config("ksync.ini", updates, role=self.config.role_name())
-        
+
+        # Subtitles change on the running player; nothing else needs to restart.
+        if is_subtitle_only_update(updates):
+            apply_subtitles(self.video_player, self.config)
+            self.command_listener.send_message({
+                "type": "config_update_result",
+                "device_id": self.config.device_id,
+                "status": "ok",
+                "requires_restart": False
+            }, host=addr[0])
+            return
+
         response = {
             "type": "config_update_result",
             "device_id": self.config.device_id,
@@ -428,7 +441,7 @@ class CollaboratorPi:
             return
         filename = msg.get("filename")
         source_url = msg.get("source_url")
-        if not is_film_name(filename) or not source_url:
+        if not (is_film_name(filename) or is_subtitle_name(filename)) or not source_url:
             return
 
         def download_task():
@@ -440,6 +453,8 @@ class CollaboratorPi:
             try:
                 sync_mode = self.config.remote_sync_mode
                 target_path = os.path.join(self.video_manager.get_primary_video_dir(), filename)
+                if is_subtitle_name(filename) and os.path.exists(target_path):
+                    os.remove(target_path)  # small and often edited: never resume, always fetch whole
                 rsync_success = False
 
                 if sync_mode == "rsync":
@@ -514,6 +529,8 @@ class CollaboratorPi:
                                         )
 
                         log_info(f"Download complete: {filename}", component="collaborator")
+                        if is_subtitle_name(filename):
+                            apply_subtitles(self.video_player, self.config)  # read the new file
                         self.video_manager.trigger_background_scan(force=True)
                         self._handle_file_list_request(msg, addr)
                         self._send_transfer_progress(

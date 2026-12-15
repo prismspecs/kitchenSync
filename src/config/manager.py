@@ -5,6 +5,7 @@ Handles loading and managing configuration from various sources
 """
 
 import configparser
+import json
 import os
 import re
 import subprocess
@@ -12,7 +13,8 @@ import uuid
 from typing import Optional, Dict, Any
 
 from core.logger import log_info, log_warning, log_error
-from ui.displays import display_loop, display_mode, parse_films
+from ui.displays import display_loop, display_mode, parse_films, parse_subtitles
+from video.file_manager import is_subtitle_name
 
 
 DEVICE_NAME_PREFIX = "ks-"
@@ -42,6 +44,7 @@ CONFIG_ROLE_KEYS = {
     "leader": {
         "role", "device_id", "overlay", "enable_system_logging", "enable_audio", "audio_output",
         "enable_caching", "crop_mode", "display_mode", "display_films", "display_loop",
+        "subtitles_on", "subtitle_file", "display_subtitles",
         "video_file", "schedule_file", "video_driver", "sync_port", "tick_interval",
         "max_drift", "min_drift", "kp", "min_rate", "max_rate", "max_samples",
         "video_width", "video_height", "position_poll_interval", "remote_sync_mode",
@@ -53,6 +56,7 @@ CONFIG_ROLE_KEYS = {
         "role", "device_id", "overlay", "enable_system_logging", "enable_audio",
         "enable_caching", "enable_latency_compensation", "crop_mode",
         "display_mode", "display_films", "display_loop",
+        "subtitles_on", "subtitle_file", "display_subtitles",
         "video_file", "video_driver", "midi_port", "sync_port",
         "video_width", "video_height", "position_poll_interval", "remote_sync_mode", "sync_mode",
         "enable_deviation_log", "netclock_max_drift", "netclock_port", "video_offset",
@@ -74,6 +78,8 @@ EDITABLE_CONFIG_FIELDS = {
         {"key": "audio_output", "type": "choice", "label": "Audio Output", "default": "hdmi", "options": ["hdmi", "headphone"], "tooltip": "Select audio destination: HDMI or the 3.5mm Headphone Jack."},
         {"key": "enable_caching", "type": "bool", "label": "Local Caching", "default": False, "tooltip": "If enabled, external USB videos will be copied to SD card for smoother playback."},
         {"key": "crop_mode", "type": "choice", "label": "Cropping Mode", "default": "letterbox", "options": ["letterbox", "crop-to-fill"], "tooltip": "Fit video to display. Letterbox: add black bars. Crop-to-fill: zoom and crop to fill without distortion."},
+        {"key": "subtitles_on", "type": "bool", "label": "Subtitles", "default": False, "tooltip": "Show subtitles on every display of this screen."},
+        {"key": "subtitle_file", "type": "string", "label": "Subtitle file", "default": "", "tooltip": "The .srt file for the film of this device, in the same folder as the videos. Empty: none."},
         {"key": "overlay", "type": "bool", "label": "Debug Overlay", "default": False, "tooltip": "Show real-time synchronization statistics as an on-screen video overlay."},
         {"key": "tick_interval", "type": "float", "label": "Sync Interval", "default": 0.02, "min": 0.02, "max": 5.0, "step": 0.01, "tooltip": "How often (seconds) to broadcast time sync messages. Lower = tighter sync but more network traffic."},
         {"key": "emulated_render_lag", "type": "float", "label": "Web UI Render Lag Offset", "default": 0.05, "min": 0, "max": 1.0, "step": 0.01, "tooltip": "Offset (seconds) to subtract from the Web UI time/preview to match physical screens (e.g. 0.05 = 50ms)."},
@@ -106,6 +112,8 @@ EDITABLE_CONFIG_FIELDS = {
         {"key": "enable_latency_compensation", "type": "bool", "label": "Latency Compensation", "default": True, "tooltip": "Enable high-precision per-device latency compensation."},
         {"key": "crop_mode", "type": "choice", "label": "Cropping Mode", "default": "letterbox", "options": ["letterbox", "crop-to-fill"], "tooltip": "Fit video to display. Letterbox: add black bars. Crop-to-fill: zoom and crop to fill without distortion."},
         {"key": "midi_port", "type": "int", "label": "MIDI port", "default": 0, "min": 0, "max": 65535, "tooltip": "The index of the MIDI output port to use."},
+        {"key": "subtitles_on", "type": "bool", "label": "Subtitles", "default": False, "tooltip": "Show subtitles on every display of this screen."},
+        {"key": "subtitle_file", "type": "string", "label": "Subtitle file", "default": "", "tooltip": "The .srt file for the film of this device, in the same folder as the videos. Empty: none."},
         {"key": "overlay", "type": "bool", "label": "Debug Overlay", "default": False, "tooltip": "Show real-time synchronization statistics as an on-screen video overlay."},
         {"key": "video_width", "type": "int", "label": "Video Width", "default": 0, "min": 0, "max": 7680, "step": 1, "tooltip": "Force video width (0 = auto/native, default)."},
         {"key": "video_height", "type": "int", "label": "Video Height", "default": 0, "min": 0, "max": 4320, "tooltip": "Force video height (0 = auto/native, default)."},
@@ -398,6 +406,8 @@ class ConfigManager:
             if val is None:
                 # Fallback to current (reads [KITCHENSYNC], then legacy [DEFAULT])
                 val = self.device_id if k == "device_id" else self.get(k, None)
+            if isinstance(val, dict):
+                val = json.dumps(val, ensure_ascii=False)  # display_films, display_subtitles
             if val is not None:
                 cleaned["KITCHENSYNC"][k] = str(val).lower() if isinstance(val, bool) else str(val)
 
@@ -458,6 +468,19 @@ class ConfigManager:
 
     @property
     def display_films(self) -> Dict[str, str]: return parse_films(self.get("display_films"))
+
+    # Subtitles: on or off for the whole screen; one file for the film of the
+    # device, and one per display that plays a film of its own.
+    @property
+    def subtitles_on(self) -> bool: return self.getboolean("subtitles_on", False)
+
+    @property
+    def subtitle_file(self) -> str:
+        name = self.get("subtitle_file", "") or ""
+        return name if is_subtitle_name(name) else ""
+
+    @property
+    def display_subtitles(self) -> Dict[str, str]: return parse_subtitles(self.get("display_subtitles"))
 
     @property
     def display_loop(self) -> str: return display_loop(self.get("display_loop"))

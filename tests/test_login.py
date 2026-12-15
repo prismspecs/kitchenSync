@@ -108,6 +108,7 @@ class TestWebServer(unittest.TestCase):
         for target, name, value in (
             (controller, "login", self.login),
             (controller, "_find_media_path", lambda name: self.film if name == "film.mp4" else None),
+            (controller, "list_subtitle_files", lambda: []),  # this computer's own media folder is not under test
             (controller.command_manager, "send_command", lambda msg, **_: self.sent.append(msg)),
         ):
             patcher = patch.object(target, name, value)

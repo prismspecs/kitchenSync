@@ -139,6 +139,25 @@ cluster transport and fleet update remain there. The controller uses only the
 Python standard library, so it can also run on a laptop on the same LAN
 (discovery is layer-2 broadcast; there is no authentication).
 
+### Subtitles
+
+A video's subtitles are `.srt` files next to it, named `<video stem>.<language>.srt`
+(for example `noodles.de.srt`). The web UI sends them to the screens, and each
+screen draws them over the video, in sync. **Subtitles** switches turn them on and
+off without restarting anything. Each display's language is chosen in the screen's
+settings. Screens need the `fonts-noto-cjk` package (in `setup.sh`) for Chinese.
+
+To make an English (or whatever is spoken) `.srt` with Whisper, use **Transcribe**
+on a video in Advanced mode. It runs on the computer running the web UI and needs
+a one-time setup there:
+
+```bash
+tools/setup_whisper.sh   # needs uv; about 4 GB with an NVIDIA GPU, less without
+```
+
+A 2.5-minute video takes about 7 seconds on an NVIDIA GPU (RTX 2080). Without one it
+runs on the CPU: 95 seconds on a 24-core desktop, longer on smaller machines.
+
 ## Hardware Acceleration (Pi 5)
 
 kSync prefers hardware-accelerated GStreamer sinks:

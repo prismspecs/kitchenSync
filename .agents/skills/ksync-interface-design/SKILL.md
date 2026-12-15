@@ -88,6 +88,10 @@ References they chose, and what they liked in each:
 | 2026-12-15 | A button, not a copy made by itself: videos are 400-600 MB and this computer's disk is nearly full | Owner asked; Agent chose a button over copying by itself, because videos are large |
 | 2026-12-15 | On `#/schedule` the left-hand list shows individual displays (by monitor name, with the screen name beneath) rather than devices, so multi-display screens can preview each display's video | Owner |
 | 2026-12-15 | Main-grid live video clips use smooth playback-rate nudging with a seek cooldown, frame retention across brief seeks, and an offscreen DOM deck so high-bitrate videos play smoothly without seek-stuttering or flashing back to thumbnails | Agent |
+| 2026-12-15 | A "Subtitles" switch for all screens sits in the playback bar, and one on each screen tile, in Simple and Advanced alike. The bar's is on when every screen that is on has them on | Owner asked for both |
+| 2026-12-15 | Making subtitles ("Transcribe", "Transcribe again" when the voice's language already has some) is a button on each video of the Videos panel, Advanced only. It reads "Transcribing: 42%" while it runs and a failure is a sentence beside it. One video at a time | Owner asked; Agent chose the place |
+| 2026-12-15 | Subtitles are chosen for each display in the screen's settings: "None" or one of this computer's subtitle files, grouped by video and named by language ("German"; the file name too in Advanced). A choice applies at once, with no Save, and is a message of its own because any other setting in it would restart the screen | Owner ("arbitrarily select for each display"); Agent chose the place |
+| 2026-12-15 | Translation is done outside kSync for now. Whisper writes subtitles in the language spoken; files in other languages are added with "Add a video" | Owner |
 
 ## Look
 
@@ -155,13 +159,13 @@ should disappear in Simple with the class `adv`; there is no other mechanism.
 | | Simple | Advanced adds |
 |---|---|---|
 | Top bar | brand, screens online, light/dark, Advanced | Scan network, Classic UI |
-| Screen tile | thumbnail, name, status in words, settings | role, address, drift, latency, sync method, last seen, hardware, player, file |
+| Screen tile | thumbnail, name, status in words, Subtitles switch, settings | role, address, drift, latency, sync method, last seen, hardware, player, file |
 | This computer | only when no leader is on the network | always |
-| Videos panel | thumbnail, title, length, Choose, add a video | file name, size, codec, resolution, location, Load again |
-| Playback bar | Play all, Stop all, time, line, length, Edit timeline | nothing |
+| Videos panel | thumbnail, title, length, Choose, add a video (or subtitles) | file name, size, codec, resolution, location, Load again, the video's subtitle languages and Transcribe |
+| Playback bar | Play all, Stop all, time, line, length, Subtitles (all screens), Edit timeline | nothing |
 | Password | all of it | nothing |
 | Timeline editor | everything, layers included | each cue's message under its name, DMX universe, each bulb's address and model, snap step, drift lane, screen details |
-| Settings page | Settings tab (screen, sound, cue outputs, venue WiFi) and Videos tab | Advanced tab, Logs tab, role and address, live numbers, refresh buttons, reset |
+| Settings page | Settings tab (screen, sound, subtitles by display, cue outputs, venue WiFi) and Videos tab | Advanced tab, Logs tab, role and address, live numbers, refresh buttons, reset, the file name under each subtitle choice |
 
 `SETTINGS_TABS` in `app.js` is the one place that says which setting sits where, and
 `SETTING_WORDS` gives each its plain label and one line of help. The device decides
@@ -186,6 +190,8 @@ so a new config key is never hidden, but it deserves a place and plain words.
 | Installation name | cluster name |
 | Timeline file | schedule file |
 | this computer | controller |
+| subtitles, by language ("German") | captions, SRT, track (the file name shows only in Advanced) |
+| Transcribe | speech to text, Whisper |
 
 "In sync" in the UI means within 40 ms (one frame at 25 fps, `IN_SYNC_SECONDS`).
 It is wording for visitors, NOT a sync-quality claim; those come from instruments.

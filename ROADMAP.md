@@ -272,10 +272,13 @@ configure them per show and per node, and shows their health.
 
 ### Plugin milestones
 
-- [ ] **B0**: Overlay primitive in the video driver (draw text at a position,
-      style, show/hide) plus a subtitle-track renderer. No plugin system yet.
-- [ ] **B1**: Offline transcription job (`whisper.cpp`) that produces
-      subtitles at import. UI to enable it, review, and edit.
+- [~] **B0** *(2026-12-15, subtitles only)*: `textoverlay` in every video sink path
+      (`src/subtitles/overlay.py`), text keyed to stream time by a pad probe, live on/off.
+      Still open: generic text at a position (lower-thirds), and measuring its CPU cost on a Pi 4 and Pi 5.
+- [~] **B1** *(2026-12-15)*: Offline transcription on the computer running the web UI,
+      with faster-whisper (large-v3-turbo; GPU when there is one, else CPU) in its own venv
+      (`tools/setup_whisper.sh`, `src/subtitles/transcribe.py`), started by a Transcribe
+      button. Still open: running it on a Pi, review/edit in the UI, translation in the app.
 - [ ] **B2**: Extract the plugin host: manifest, out-of-process supervisor,
       IPC, resource limits, and UI listing. Port B1 onto it.
 - [ ] **B3**: A second, different plugin (e.g. lower-thirds / text cue, or an

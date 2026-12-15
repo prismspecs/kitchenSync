@@ -621,3 +621,86 @@ run().catch((err) => {{ console.error(err); process.exit(1); }});
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(NODE, "node is required to execute JS unit tests")
+class TestSubtitlesJs(unittest.TestCase):
+    SCRIPT = f"""
+const fs = require('fs');
+const vm = require('vm');
+const dir = {json.dumps(str(JS_DIR))};
+const code = fs.readFileSync(dir + '/displays.js', 'utf8') + '\\n' + fs.readFileSync(dir + '/subtitles.js', 'utf8')
+    + '\\n;this.Subtitles = Subtitles;';
+const sent = [];
+const ctx = {{ console, Date, JSON, videoTitle: (name) => name, postJson: async (path, body) => sent.push([path, body]) }};
+vm.createContext(ctx);
+vm.runInContext(code, ctx);
+const S = ctx.Subtitles;
+const screen = (id, values, extra = {{}}) => ({{ device_id: id, online: true,
+    config: {{ values, fields: [{{ key: 'subtitles_on' }}] }}, ...extra }});
+const out = {{}};
+"""
+
+    def run_js(self, body):
+        return run_node(self.SCRIPT + body + "\nconsole.log(JSON.stringify(out));")
+
+    def test_groups_languages_and_the_all_switch(self):
+        out = self.run_js("""
+const files = [
+  { name: 'B.de.srt', video: 'B.mp4', language: 'German', spoken: false },
+  { name: 'A.en.srt', video: 'A.mp4', language: 'English', spoken: true },
+  { name: 'A.de.srt', video: 'A.mp4', language: 'German', spoken: false },
+  { name: 'x.srt', video: '', language: 'x.srt', spoken: false },
+];
+out.order = S.groups(files).map((g) => g.video);
+out.languages = S.languagesOf(files, 'A.mp4');
+out.none = S.languagesOf(files, 'C.mp4');
+out.spoken = [S.hasSpoken(files, 'A.mp4'), S.hasSpoken(files, 'B.mp4')];
+const a = screen('a', { subtitles_on: true }), b = screen('b', { subtitles_on: false });
+const old = { device_id: 'o', online: true, config: { values: {}, fields: [{ key: 'video_file' }] } };
+out.all = [S.allOn([a, old]), S.allOn([a, b]), S.allOn([old]), S.supported(old), S.supported({ ...a, device_id: 'remote-leader' })];
+""")
+        self.assertEqual(out["order"], ["A.mp4", "B.mp4", ""])
+        self.assertEqual(out["languages"], "English, German")
+        self.assertEqual(out["none"], "")
+        self.assertEqual(out["spoken"], [True, False])
+        self.assertEqual(out["all"], [True, False, False, False, False])
+
+    def test_updates_are_subtitle_keys_only_and_split_by_display(self):
+        out = self.run_js("""
+const mixed = screen('m', { subtitle_file: 'A.en.srt' }, {
+  displays: { mode: 'separate', list: [
+    { output: 'HDMI-1', model: 'Left', main: true, film: 'A.mp4' },
+    { output: 'HDMI-2', model: 'Right', main: false, film: 'B.mp4' }], subtitles: { 'HDMI-2': 'B.de.srt' } } });
+const rows = S.rows(mixed);
+out.rows = rows.map((r) => [r.output, r.main, r.name]);
+out.files = rows.map((r) => S.fileOf(mixed, r));
+out.main = S.updatesFor(mixed, rows[0], 'A.de.srt');
+out.other = S.updatesFor(mixed, rows[1], 'B.fr.srt');
+out.cleared = S.updatesFor(mixed, rows[1], '');
+const mirrored = screen('n', { subtitle_file: 'A.en.srt' }, { displays: { mode: 'mirror', list: [] } });
+out.mirror = S.rows(mirrored).map((r) => [r.output, r.main]);
+""")
+        self.assertEqual(out["rows"], [["HDMI-1", True, "Left"], ["HDMI-2", False, "Right"]])
+        self.assertEqual(out["files"], ["A.en.srt", "B.de.srt"])
+        self.assertEqual(out["main"], {"subtitle_file": "A.de.srt"})
+        self.assertEqual(json.loads(out["other"]["display_subtitles"]), {"HDMI-2": "B.fr.srt"})
+        self.assertEqual(out["cleared"], {"display_subtitles": "{}"})
+        self.assertEqual(out["mirror"], [["", True]])
+
+    def test_a_choice_shows_at_once_until_the_screen_reports_it(self):
+        out = run_node(self.SCRIPT + """
+(async () => {
+  const a = screen('a', { subtitles_on: false });
+  await S.save(a, { subtitles_on: true });
+  out.sent = sent;
+  out.now = S.isOn(a);
+  S.settle([a]);
+  out.kept = S.isOn(a);
+  S.settle([screen('a', { subtitles_on: true })]);
+  out.after = S.isOn(a);
+  console.log(JSON.stringify(out));
+})();
+""")
+        self.assertEqual(out["sent"], [["/api/subtitles/save", {"device_id": "a", "updates": {"subtitles_on": True}}]])
+        self.assertEqual((out["now"], out["kept"], out["after"]), (True, True, False))

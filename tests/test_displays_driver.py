@@ -85,6 +85,8 @@ class TestDisplaysDriver(unittest.TestCase):
         driver.debug_mode, driver.poll_interval, driver.crop_mode = False, 0.05, "letterbox"
         driver.state, driver.is_seeking = PlayerState.STOPPED, False
         driver.cut_at, driver.repeats, driver._net_clock = None, True, None
+        driver.subtitle_finder, driver._subtitles = None, None
+        driver._subtitle_request, driver._missing_subtitles = (None, False), set()
 
     def player(self, films):
         driver = displays_driver.DisplaysDriver(films, lambda name: None if "gone" in name else f"/films/{name}")
@@ -106,6 +108,18 @@ class TestDisplaysDriver(unittest.TestCase):
         self.assertEqual(self.seen(driver), {})
         driver.play()
         self.assertEqual(self.seen(driver), {0: "main.mp4", 1920: "other.mp4"})
+
+    def test_each_display_gets_the_subtitles_of_its_film(self):
+        driver = self.player({"B": "other.mp4"})
+        driver.subtitle_finder = lambda name: f"/subs/{name}"
+        driver.play()
+        config = SimpleNamespace(subtitles_on=True, subtitle_file="main.srt", display_subtitles={"B": "other.de.srt"})
+        driver.apply_subtitle_config(config)
+        self.assertEqual(driver._subtitle_request, ("/subs/main.srt", True))
+        self.assertEqual(driver._others["B"]._subtitle_request, ("/subs/other.de.srt", True))
+        config.subtitles_on = False
+        driver.apply_subtitle_config(config)
+        self.assertEqual(driver._others["B"]._subtitle_request, ("/subs/other.de.srt", False))
 
     def test_the_others_run_on_the_clock_of_the_main_film(self):
         driver = self.player({"B": "other.mp4"})

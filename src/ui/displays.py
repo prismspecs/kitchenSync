@@ -27,7 +27,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
-from video.file_manager import is_film_name
+from video.file_manager import is_film_name, is_subtitle_name
 
 MIRROR, SEPARATE = "mirror", "separate"
 TOGETHER, ALONE = "together", "alone"
@@ -239,6 +239,18 @@ def parse_films(text: object) -> Dict[str, str]:
     return {name: film for name, film in films.items() if name and is_film_name(film)}
 
 
+def parse_subtitles(text: object) -> Dict[str, str]:
+    """Read `display_subtitles`: {"DisplayPort-1": "left.de.srt"}, the subtitle file
+    of each display that plays a film of its own. Missing: no subtitles."""
+    try:
+        files = json.loads(str(text or "{}"))
+    except ValueError:
+        return {}
+    if not isinstance(files, dict):
+        return {}
+    return {name: file for name, file in files.items() if name and is_subtitle_name(file)}
+
+
 def main_output(outputs: List[Output], films: Dict[str, str]) -> Optional[Output]:
     """The display that shows the main film, the film of the device. It gives the
     time, the sound and the timeline. None while that display is not there: the others
@@ -246,7 +258,8 @@ def main_output(outputs: List[Output], films: Dict[str, str]) -> Optional[Output
     return next((output for output in outputs if output.lit and output.name not in films), None)
 
 
-def describe(outputs: List[Output], mode: str, films: Dict[str, str], loop: str, device_film: str) -> Dict[str, object]:
+def describe(outputs: List[Output], mode: str, films: Dict[str, str], loop: str, device_film: str,
+             subtitles: Optional[Dict[str, str]] = None) -> Dict[str, object]:
     """What the web UI needs to know about the displays that are plugged in."""
     main = main_output(outputs, films)
     separate = display_mode(mode) == SEPARATE
@@ -254,6 +267,7 @@ def describe(outputs: List[Output], mode: str, films: Dict[str, str], loop: str,
         "mode": display_mode(mode),
         "loop": display_loop(loop),
         "films": films,  # also of displays that are not plugged in now
+        "subtitles": subtitles or {},  # subtitle file of displays with a film of their own
         "list": [
             {
                 "output": output.name,
@@ -288,4 +302,5 @@ class DisplayReport:
             except (OSError, subprocess.SubprocessError):
                 self._outputs = []
             self._read_at = time.monotonic()
-        return describe(self._outputs, config.display_mode, config.display_films, config.display_loop, device_film)
+        return describe(self._outputs, config.display_mode, config.display_films, config.display_loop, device_film,
+                        config.display_subtitles)

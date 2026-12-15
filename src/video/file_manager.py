@@ -31,6 +31,17 @@ def is_film_name(filename: object) -> bool:
     )
 
 
+def is_subtitle_name(filename: object) -> bool:
+    """True for the bare name of a subtitle file (.srt), which lives beside the
+    videos. Names arrive from the network, so no folders and no hidden files."""
+    return (
+        isinstance(filename, str)
+        and not any(char in filename for char in "/\\\0")
+        and not filename.startswith(".")
+        and filename.lower().endswith(".srt")
+    )
+
+
 class VideoFileManager:
     """Manages video file discovery, selection, and local caching"""
 
@@ -275,6 +286,18 @@ class VideoFileManager:
                 video_files.extend(self._get_videos_in_directory(source))
 
         return list(set(video_files))  # Remove duplicates
+
+    def find_subtitle_file(self, name: object) -> Optional[str]:
+        """The path of a subtitle file, looked for where videos are looked for."""
+        if not is_subtitle_name(name):
+            return None
+        folders = [self.usb_mount_point] if self.usb_mount_point else []
+        folders += self._get_usb_mount_points() + [self.get_primary_video_dir()] + self.fallback_sources
+        for folder in folders:
+            path = os.path.join(folder, name)
+            if os.path.isfile(path):
+                return path
+        return None
 
     def get_primary_video_dir(self) -> str:
         """Get the primary directory where videos should be stored/managed"""

@@ -79,6 +79,28 @@ class DisplaysDriver(GstDriver):
         self._active = False
         self._watcher: Optional[threading.Thread] = None
         self._wake = threading.Event()
+        # Subtitles: on or off for all displays, the file of the film of the
+        # device, and the file of each display with a film of its own.
+        self._subtitles_on = False
+        self._main_subtitle: Optional[str] = None
+        self._display_subtitles: Dict[str, str] = {}
+
+    # ---------- Subtitles ----------
+
+    def apply_subtitle_config(self, config) -> None:
+        with self._lock:
+            self._subtitles_on = config.subtitles_on
+            self._main_subtitle = config.subtitle_file
+            self._display_subtitles = dict(config.display_subtitles)
+            self.set_subtitles(self.find_subtitle(self._main_subtitle), self._subtitles_on)
+            for name, driver in self._others.items():
+                self._set_side_subtitles(name, driver)
+
+    def _set_side_subtitles(self, name: str, driver: "SidePlayer") -> None:
+        # A display with a film of its own has the file for that film; the others
+        # show the film of the device and its subtitles.
+        file = self._display_subtitles.get(name) if name in self._films else self._main_subtitle
+        driver.set_subtitles(driver.find_subtitle(file), self._subtitles_on)
 
     # ---------- One player, as seen from outside ----------
 
@@ -190,6 +212,8 @@ class DisplaysDriver(GstDriver):
         driver = SidePlayer(
             place, name, debug_mode=self.debug_mode, poll_interval=self.poll_interval, crop_mode=self.crop_mode,
         )
+        driver.subtitle_finder = self.subtitle_finder
+        self._set_side_subtitles(name, driver)
         if not path or not driver.load(path):
             driver.cleanup()
             return None

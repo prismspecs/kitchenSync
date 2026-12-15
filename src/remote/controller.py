@@ -28,7 +28,8 @@ from networking.communication import CommandManager, SyncBroadcaster
 from remote.login import (
     SESSION_SECONDS, WAIT_SECONDS, Login, TooManyTries, is_from_another_site, is_this_computer,
 )
-from video.file_manager import VideoFileManager, is_film_name
+from video.file_manager import VideoFileManager, is_film_name, is_subtitle_name
+from video.subtitle_control import SUBTITLE_KEYS
 
 
 @dataclass
@@ -107,6 +108,259 @@ def fetch_jobs_now() -> Dict[str, Dict[str, Any]]:
             elif job["status"] in ("done", "error") and now - job.get("finished", now) > FETCH_KEEP_SECONDS:
                 del fetch_jobs[name]
         return {name: dict(job) for name, job in fetch_jobs.items()}
+
+
+# ---------- Subtitles ----------
+# .srt files sit beside the videos on this computer and are sent to every screen
+# (they are a few KB). "<video stem>.<language>.srt" belongs to that video.
+
+LANGUAGE_WORDS = {
+    "en": "English", "de": "German", "zh": "Chinese", "fr": "French", "es": "Spanish",
+    "ja": "Japanese", "it": "Italian", "pt": "Portuguese", "ru": "Russian", "ko": "Korean",
+    "nl": "Dutch", "pl": "Polish", "sv": "Swedish", "da": "Danish", "fi": "Finnish",
+    "no": "Norwegian", "nb": "Norwegian", "cs": "Czech", "tr": "Turkish", "uk": "Ukrainian",
+    "el": "Greek", "he": "Hebrew", "ar": "Arabic", "hi": "Hindi", "hu": "Hungarian",
+    "ro": "Romanian", "id": "Indonesian", "th": "Thai", "vi": "Vietnamese",
+}
+LANGUAGE_CODE = re.compile(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})?")
+MAX_SUBTITLE_BYTES = 2 * 1024 * 1024
+WHISPER_MISSING = "Whisper is not installed on this computer. Run tools/setup_whisper.sh."
+TRANSCRIBE_KEEP_SECONDS = 600
+TRANSCRIBE_SCRIPT = Path(__file__).resolve().parent.parent / "subtitles" / "transcribe.py"
+SPOKEN_FILE = ".spoken_languages.json"
+
+# video name -> {status running|done|error, progress 0..1, error, started, finished}
+transcribe_jobs: Dict[str, Dict[str, Any]] = {}
+transcribe_lock = threading.Lock()
+
+
+def whisper_python() -> Path:
+    override = os.environ.get("KSYNC_WHISPER_PYTHON")
+    return Path(override).expanduser() if override else Path.home() / ".local/share/ksync/whisper-venv/bin/python"
+
+
+def language_words(code: str, name: str) -> str:
+    """"German" for de; the code itself when unknown; the file name when there is none."""
+    if not code:
+        return name
+    return LANGUAGE_WORDS.get(code.lower().split("-")[0], code)
+
+
+def split_subtitle_name(name: str, video_names: List[str]) -> tuple:
+    """(video, language code) of a subtitle file name. video is "" when no video
+    on this computer has the stem it starts with; the code is "" without one."""
+    base = name[: -len(".srt")]
+    stems = {Path(video).stem: video for video in video_names}
+    if base in stems:
+        return stems[base], ""
+    stem, _, code = base.rpartition(".")
+    if stem in stems and LANGUAGE_CODE.fullmatch(code):
+        return stems[stem], code
+    if stem and LANGUAGE_CODE.fullmatch(code):
+        return "", code
+    return "", ""
+
+
+def _subtitle_folders() -> List[str]:
+    folders = [video_manager.get_primary_video_dir()]
+    usb = getattr(video_manager, "usb_mount_point", None)
+    folders += [usb] if usb else []
+    folders += list(getattr(video_manager, "fallback_sources", []))
+    return list(dict.fromkeys(folder for folder in folders if folder and os.path.isdir(folder)))
+
+
+def spoken_languages() -> Dict[str, str]:
+    try:
+        data = json.loads((Path(video_manager.get_primary_video_dir()) / SPOKEN_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def remember_spoken_language(video: str, code: str) -> None:
+    path = Path(video_manager.get_primary_video_dir()) / SPOKEN_FILE
+    try:
+        path.write_text(json.dumps({**spoken_languages(), video: code}), encoding="utf-8")
+    except OSError as exc:
+        log_warning(f"Could not note the spoken language of {video}: {exc}", component="remote")
+
+
+def list_subtitle_files() -> List[Dict[str, Any]]:
+    """Every subtitle file on this computer: name, video, language code, its words
+    ("German"; the file name when it has no code), and spoken (the language of the
+    voice in that video, as far as a transcription noted it)."""
+    video_names = [item.get("name", "") for item in video_manager.list_videos()]
+    spoken = spoken_languages()
+    found: Dict[str, Dict[str, Any]] = {}
+    for folder in _subtitle_folders():
+        try:
+            names = sorted(os.listdir(folder))
+        except OSError:
+            continue
+        for name in names:
+            if name in found or not is_subtitle_name(name) or not os.path.isfile(os.path.join(folder, name)):
+                continue
+            video, code = split_subtitle_name(name, video_names)
+            found[name] = {
+                "name": name,
+                "video": video,
+                "code": code,
+                "language": language_words(code, name),
+                "spoken": bool(video and code and spoken.get(video) == code),
+            }
+    return sorted(found.values(), key=lambda item: (item["video"] or "\uffff", item["language"].lower(), item["name"]))
+
+
+def transcribe_jobs_now() -> Dict[str, Dict[str, Any]]:
+    now = time.time()
+    with transcribe_lock:
+        for name, job in list(transcribe_jobs.items()):
+            if job["status"] != "running" and now - job.get("finished", now) > TRANSCRIBE_KEEP_SECONDS:
+                del transcribe_jobs[name]
+        return {name: dict(job) for name, job in transcribe_jobs.items()}
+
+
+def send_subtitle_file(device_id: str, name: str) -> None:
+    """Tell one screen to fetch a subtitle file from this computer."""
+    command_manager.send_command(
+        {
+            "type": "file_upload_notify",
+            "filename": name,
+            "source_url": _link_for_device(device_id, "/api/media/download", filename=name),
+            "target_device_id": device_id,
+        },
+        target_pi=device_id,
+    )
+
+
+def screens_online() -> List[str]:
+    return sorted(
+        device_id for device_id, info in command_manager.get_collaborators().items()
+        if info.get("online") and device_id != LOCAL_LEADER_ID
+    )
+
+
+def send_subtitles_to_screens(names: Optional[List[str]] = None, device_ids: Optional[List[str]] = None) -> None:
+    """Send subtitle files (all of them by default) to screens (all online by default)."""
+    names = [item["name"] for item in list_subtitle_files()] if names is None else names
+    for device_id in (screens_online() if device_ids is None else device_ids):
+        for name in names:
+            send_subtitle_file(device_id, name)
+
+
+def start_transcription(video: Any) -> Optional[str]:
+    """Start Whisper on a video of this computer. Returns a sentence when it cannot."""
+    if not is_film_name(video):
+        return "That is not the name of a video."
+    path = _find_media_path(video)
+    if not path:
+        return "This computer does not have that video."
+    python = whisper_python()
+    if not python.is_file():
+        return WHISPER_MISSING
+    with transcribe_lock:
+        running = next((name for name, job in transcribe_jobs.items() if job["status"] == "running"), None)
+        if running:
+            return f"{running} is being transcribed. Wait until it is done."
+        transcribe_jobs[video] = {"status": "running", "progress": 0.0, "error": "", "started": time.time()}
+    threading.Thread(target=_run_transcription, args=(video, path, python), daemon=True).start()
+    return None
+
+
+def _finish_transcription(video: str, error: str = "") -> None:
+    with transcribe_lock:
+        transcribe_jobs[video].update(status="error" if error else "done", error=error, finished=time.time())
+
+
+def _run_transcription(video: str, path: Path, python: Path) -> None:
+    error, result = "", {}
+    try:
+        process = subprocess.Popen(
+            [str(python), str(TRANSCRIBE_SCRIPT), str(path), str(path.parent)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+        )
+        stderr_tail: List[str] = []
+
+        def keep_stderr() -> None:
+            for line in process.stderr:
+                stderr_tail.append(line)
+                del stderr_tail[:-20]
+
+        reader = threading.Thread(target=keep_stderr, daemon=True)
+        reader.start()
+        for line in process.stdout:
+            try:
+                message = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(message, dict):
+                continue
+            if isinstance(message.get("progress"), (int, float)):
+                with transcribe_lock:
+                    transcribe_jobs[video]["progress"] = max(0.0, min(1.0, float(message["progress"])))
+            elif "done" in message:
+                result = message
+            elif isinstance(message.get("error"), str):
+                error = message["error"]
+        process.wait()
+        reader.join(2)
+        if not error and (process.returncode != 0 or not is_subtitle_name(result.get("done"))):
+            log_warning(f"Transcribing {video} failed: {''.join(stderr_tail)[-500:]}", component="remote")
+            error = "The transcription stopped without a result. Try again."
+    except OSError as exc:
+        log_warning(f"Could not start Whisper for {video}: {exc}", component="remote")
+        error = WHISPER_MISSING
+    if error:
+        _finish_transcription(video, error)
+        return
+    code = str(result.get("language") or "")
+    if code:
+        remember_spoken_language(video, code)
+    _finish_transcription(video)
+    try:
+        send_subtitles_to_screens([result["done"]])
+    except Exception as exc:  # the file is made either way
+        log_warning(f"Could not send {result['done']} to the screens: {exc}", component="remote")
+
+
+def check_subtitle_update(updates: Any) -> Optional[str]:
+    """None when this is a subtitle-only update the screens accept, else why not."""
+    if not isinstance(updates, dict) or not updates:
+        return "Nothing to change."
+    if not set(updates) <= SUBTITLE_KEYS:
+        return "Subtitle settings are saved on their own."
+    if "subtitles_on" in updates and not isinstance(updates["subtitles_on"], bool):
+        return "Subtitles are on or off."
+    name = updates.get("subtitle_file", "")
+    if "subtitle_file" in updates and name != "" and not is_subtitle_name(name):
+        return "That is not the name of a subtitle file."
+    if "display_subtitles" in updates:
+        try:
+            files = json.loads(updates["display_subtitles"]) if isinstance(updates["display_subtitles"], str) else None
+        except ValueError:
+            files = None
+        if not isinstance(files, dict) or not all(
+            isinstance(display, str) and display and is_subtitle_name(file) for display, file in files.items()
+        ):
+            return "That is not a list of subtitle files."
+    return None
+
+
+def screens_with_subtitles() -> List[str]:
+    """Online screens that run a kSync with subtitles. An older one would restart on
+    a subtitle setting, so it is left alone."""
+    return [
+        device_id for device_id in screens_online()
+        if any(field.get("key") == "subtitles_on" for field in config_snapshots.get(device_id, {}).get("fields") or [])
+    ]
+
+
+def send_subtitle_update(device_id: str, updates: Dict[str, Any]) -> None:
+    """Always its own config_update: any other key in it restarts the screen."""
+    command_manager.send_command(
+        {"type": "config_update", "target_device_id": device_id, "updates": updates},
+        target_pi=device_id,
+    )
 
 
 # Leader schedule state. Drafts live in ignored media storage so the web UI can
@@ -405,7 +659,13 @@ def _find_static_path(url_path: str) -> Optional[Path]:
 
 
 def _find_media_path(filename: str) -> Optional[Path]:
-    """Return a local film for its exact name, without any folder."""
+    """Return a local film or subtitle file for its exact name, without any folder."""
+    if is_subtitle_name(filename):
+        for folder in _subtitle_folders():
+            path = Path(folder) / filename
+            if path.is_file():
+                return path
+        return None
     if not is_film_name(filename):
         return None
 
@@ -469,7 +729,7 @@ def _generate_thumbnail(source: Path, target: Path, size: str = "card") -> bool:
 
 
 def get_thumbnail_path(filename: str, size: str = "card") -> Optional[Path]:
-    if size not in THUMBNAIL_FILTERS:
+    if size not in THUMBNAIL_FILTERS or not is_film_name(filename):
         return None
     source = _find_media_path(filename)
     if not source:
@@ -719,6 +979,8 @@ def _handle_download_progress(msg: Dict[str, Any]) -> None:
         return
     status = msg.get("status", "downloading")
     filename = msg.get("filename", "")
+    if is_subtitle_name(filename):
+        return  # tiny, and it must not stand in for the video that is being sent
 
     conv_job = _get_conversion_job(device_id)
     conv_active = conv_job is not None and conv_job.status == "uploading"
@@ -965,6 +1227,8 @@ def build_ui_state() -> Dict[str, Any]:
         "page_version": page_version(),
         "devices": devices,
         "leader_media": video_manager.list_videos(),
+        "subtitle_files": list_subtitle_files(),
+        "transcribe_jobs": transcribe_jobs_now(),
         "fetch_jobs": fetch_jobs_now(),
         "renamed": {old: new for old, (new, _when) in list(recent_renames.items())},
     }
@@ -1157,6 +1421,10 @@ class RemoteHandler(BaseHTTPRequestHandler):
                         filename = line.split("filename=")[1].strip('"')
                         break
         
+        if filename and is_subtitle_name(filename):
+            self._save_subtitle_upload(filename, file_data)
+            return
+
         if filename and not is_film_name(filename):
             self._send_json({"status": "error", "message": "kSync cannot play this kind of file"}, status=400)
             return
@@ -1199,6 +1467,25 @@ class RemoteHandler(BaseHTTPRequestHandler):
             self._send_json({"status": "ok", "filename": filename})
         else:
             self._send_json({"status": "error", "message": "No file found in request"}, status=400)
+
+    def _save_subtitle_upload(self, filename: str, data: Optional[bytes]) -> None:
+        """A subtitle file added by hand: kept beside the videos, sent to every screen."""
+        if not data:
+            self._send_json({"status": "error", "message": "That file is empty."}, status=400)
+            return
+        if len(data) > MAX_SUBTITLE_BYTES:
+            self._send_json({"status": "error", "message": "That subtitle file is too big."}, status=413)
+            return
+        target = Path(video_manager.get_primary_video_dir()) / filename
+        try:
+            target.write_bytes(data)
+        except OSError as exc:
+            log_warning(f"Could not save {filename}: {exc}", component="remote")
+            self._send_json({"status": "error", "message": "This computer could not save the file."}, status=500)
+            return
+        log_info(f"Subtitle file saved to: {target}", "remote")
+        send_subtitles_to_screens([filename])
+        self._send_json({"status": "ok", "filename": filename})
 
     def _handle_convert_and_upload(self):
         """Handle multipart upload with on-the-fly codec conversion for target device."""
@@ -1367,7 +1654,7 @@ class RemoteHandler(BaseHTTPRequestHandler):
         """A screen sends a video this computer asked it for."""
         with fetch_lock:
             job = fetch_jobs.get(filename)
-            allowed = is_film_name(filename) and job is not None and job["status"] == "waiting"
+            allowed = (is_film_name(filename) or is_subtitle_name(filename)) and job is not None and job["status"] == "waiting"
             if allowed:
                 job["status"] = "copying"
         if not allowed:
@@ -1824,7 +2111,45 @@ class RemoteHandler(BaseHTTPRequestHandler):
                 },
                 target_pi=device_id
             )
+            # The subtitles go with the videos, so a screen is never without them.
+            if device_id != LOCAL_LEADER_ID:
+                send_subtitles_to_screens(device_ids=[device_id])
             self._send_json({"status": "requested"}, status=202)
+            return
+
+        if action == "api/subtitles/save":
+            device_id = payload.get("device_id")
+            updates = payload.get("updates")
+            problem = check_subtitle_update(updates)
+            if problem:
+                self._send_json({"status": "error", "message": problem}, status=400)
+                return
+            if not isinstance(device_id, str) or not device_id or device_id == LOCAL_LEADER_ID:
+                self._send_json({"status": "error", "message": "Choose a screen."}, status=400)
+                return
+            if device_id not in screens_with_subtitles():
+                self._send_json({"status": "error", "message": "This screen is off, or runs a kSync without subtitles."}, status=422)
+                return
+            send_subtitle_update(device_id, updates)
+            self._send_json({"status": "requested"}, status=202)
+            return
+
+        if action == "api/subtitles/all":
+            if not isinstance(payload.get("on"), bool):
+                self._send_json({"status": "error", "message": "Say on or off."}, status=400)
+                return
+            targets = screens_with_subtitles()
+            for device_id in targets:
+                send_subtitle_update(device_id, {"subtitles_on": payload["on"]})
+            self._send_json({"status": "requested", "screens": targets}, status=202)
+            return
+
+        if action == "api/subtitles/transcribe":
+            problem = start_transcription(payload.get("filename"))
+            if problem:
+                self._send_json({"status": "error", "message": problem}, status=409 if "being transcribed" in problem else 422)
+                return
+            self._send_json({"status": "started"}, status=202)
             return
 
         if action == "api/media/request":
@@ -1964,6 +2289,9 @@ class RemoteHandler(BaseHTTPRequestHandler):
             if not device_id:
                 self._send_json({"status": "error", "error": "device_id is required"}, status=400)
                 return
+            # Subtitle settings never ride along with others: that restarts the screen.
+            if not set(updates) <= SUBTITLE_KEYS:
+                updates = {key: value for key, value in updates.items() if key not in SUBTITLE_KEYS}
 
             own_name = config.device_id if device_id == LOCAL_LEADER_ID else device_id
             if "device_id" in updates and updates["device_id"] != own_name:

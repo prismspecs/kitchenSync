@@ -64,6 +64,9 @@ dormant = feature currently off in production.
 | display_mode | choice ("mirror") | screen_keeper, get_video_driver | L,C | Videos panel | prod. "mirror" or "separate". Only matters with several displays. Not in `EDITABLE_CONFIG_FIELDS`: the Videos panel sets it |
 | display_films | JSON ("{}") | DisplaysDriver, announcements | L,C | Videos panel | prod. `{"DisplayPort-1": "left.mp4"}` by xrandr output name. Displays not listed show `video_file` |
 | display_loop | choice ("together") | DisplaysDriver, announcements | L,C | Videos panel | prod. With a film per display: "together" starts all over when `video_file` ends, "alone" lets each repeat on its own |
+| subtitles_on | bool (false) | GstDriver/DisplaysDriver via `video/subtitle_control.py` | L,C | Subtitles switch (screen tile, playback bar) | new 2026-12-15. Hides or shows subtitles on all the screen's displays. A `config_update` holding ONLY subtitle keys applies live, no restart (`is_subtitle_only_update`); mix in any other key and the screen restarts as before |
+| subtitle_file | str ("") | same | L,C | screen settings, Subtitles | new 2026-12-15. `.srt` name for the display(s) showing `video_file`, found next to the videos (`find_subtitle_file`). Missing file: nothing shown, logged once |
+| display_subtitles | JSON ("{}") | DisplaysDriver | L,C | screen settings, Subtitles | new 2026-12-15. `{"DisplayPort-1": "x.de.srt"}` for displays playing their own film (`display_films`). Not in `EDITABLE_CONFIG_FIELDS`, like `display_films` |
 | overlay | bool (false) | debug overlay | all | yes | fragile historically (archaeology E2) |
 | enable_audio | bool (true; ini ships false) | gst driver flags | all | yes | prod. false → fakesink audio + flag stripped |
 | audio_output | choice ("hdmi") | setup/audio routing | L,C | yes | prod |

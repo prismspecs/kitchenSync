@@ -58,12 +58,13 @@ fi
 
 # iptables: the hotspot's captive-portal redirect (step 8), on every platform;
 # Raspberry Pi OS 13 does not ship it.
+# fonts-noto-cjk: subtitles in Chinese (its Latin letters cover German too).
 sudo apt install -y --no-install-recommends \
     xserver-xorg xinit openbox x11-xserver-utils xserver-xorg-legacy \
     gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
     gstreamer1.0-plugins-bad gstreamer1.0-libav \
     gstreamer1.0-tools python3-gst-1.0 gir1.2-gst-plugins-base-1.0 \
-    unclutter wmctrl v4l-utils iptables "${PC_PACKAGES[@]}"
+    unclutter wmctrl v4l-utils iptables fonts-noto-cjk "${PC_PACKAGES[@]}"
 
 # 2. X Server Permissions & Legacy Mode
 echo "Configuring X Server permissions..."

@@ -102,6 +102,12 @@ class GstDriver(VideoDriver):
         # one, the window manager makes the player's own window fullscreen.
         self.window = None
         self._crop = None
+        # Subtitles: the overlay in the current video path, and what is asked of it.
+        # Set by the node: where to find a subtitle file by name.
+        self.subtitle_finder = None
+        self._subtitles = None
+        self._subtitle_request = (None, False)
+        self._missing_subtitles = set()
         # Also for DisplaysDriver: where the film starts over (nanoseconds, None:
         # at its end), and whether it does so by itself.
         self.cut_at = None
@@ -367,6 +373,7 @@ class GstDriver(VideoDriver):
 
     def _create_video_sink(self):
         """Create a hardware-optimized sink bin for the current runtime."""
+        self._subtitles = None
         if getattr(self, "video_sink_name", None) == "fakesink":
             sink = Gst.ElementFactory.make("fakesink", "videosink")
             if sink:
@@ -384,6 +391,10 @@ class GstDriver(VideoDriver):
             if tw > 0 and th > 0:
                 crop_str = f"aspectratiocrop name=crop aspect-ratio={tw}/{th} ! "
 
+        # The subtitles go in just before the frames go to the GPU, after any
+        # cropping and scaling, so the text is sized for what is shown.
+        text_str = "textoverlay name=subtitles ! " if Gst.ElementFactory.find("textoverlay") else ""
+
         if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
             # build a GL bin with native window size control
             try:
@@ -392,17 +403,18 @@ class GstDriver(VideoDriver):
                     bin_desc = (
                         f"videoconvert ! {crop_str}videoscale ! "
                         f"capsfilter caps=\"video/x-raw, width={self.video_width}, height={self.video_height}\" ! "
-                        "glupload ! glcolorconvert ! glimagesink name=sink"
+                        f"{text_str}glupload ! glcolorconvert ! glimagesink name=sink"
                     )
                 else:
                     # High-performance zero-copy path without CPU scaling overhead
                     bin_desc = (
-                        f"videoconvert ! {crop_str}glupload ! glcolorconvert ! glimagesink name=sink"
+                        f"videoconvert ! {crop_str}{text_str}glupload ! glcolorconvert ! glimagesink name=sink"
                     )
                 sink_bin = Gst.parse_bin_from_description(bin_desc, True)
                 if sink_bin:
                     self._crop = sink_bin.get_by_name("crop") if crop_str else None
                     self._show_in_window(sink_bin.get_by_name("sink"))
+                    self._use_text_overlay(sink_bin.get_by_name("subtitles"))
                     return sink_bin, "gl-optimized-bin"
             except Exception as e:
                 log_warning(f"Gst: Failed to create GL sink bin: {e}")
@@ -411,8 +423,59 @@ class GstDriver(VideoDriver):
             sink = Gst.ElementFactory.make(sink_name, "videosink")
             if sink:
                 self._show_in_window(sink)
-                return sink, sink_name
+                return self._with_text_overlay(sink), sink_name
         return None, None
+
+    def _use_text_overlay(self, element) -> None:
+        if element is None:
+            return
+        from subtitles.overlay import SubtitleOverlay
+        self._subtitles = SubtitleOverlay(element)
+        self._subtitles.set_subtitles(*self._subtitle_request)
+
+    def _with_text_overlay(self, sink):
+        """A plain sink inside a bin that has the subtitles in front of it."""
+        if not Gst.ElementFactory.find("textoverlay"):
+            return sink
+        try:
+            wrapper = Gst.Bin.new("videosinkbin")
+            convert = Gst.ElementFactory.make("videoconvert", None)
+            text = Gst.ElementFactory.make("textoverlay", "subtitles")
+            wrapper.add(convert)
+            wrapper.add(text)
+            wrapper.add(sink)
+            if not (convert.link(text) and text.link(sink)):
+                return sink
+            wrapper.add_pad(Gst.GhostPad.new("sink", convert.get_static_pad("sink")))
+            self._use_text_overlay(text)
+            return wrapper
+        except Exception as exc:
+            log_warning(f"Gst: Could not add subtitles to the video sink: {exc}")
+            self._subtitles = None
+            return sink
+
+    # ---------- Subtitles ----------
+
+    def set_subtitles(self, path, on: bool) -> None:
+        """Show the subtitles of this .srt file (path), or hide them. Can be
+        called at any time, also while playing; remembered across load()."""
+        self._subtitle_request = (path or None, bool(on))
+        if self._subtitles is not None:
+            self._subtitles.set_subtitles(*self._subtitle_request)
+
+    def find_subtitle(self, name):
+        """The path of a subtitle file by name, or None (and a note, once)."""
+        if not name:
+            return None
+        path = self.subtitle_finder(name) if self.subtitle_finder else None
+        if not path and name not in self._missing_subtitles:
+            self._missing_subtitles.add(name)
+            log_warning(f"Subtitle file {name} not found", component="video")
+        return path
+
+    def apply_subtitle_config(self, config) -> None:
+        """Take subtitles_on and the subtitle file of the device from the config."""
+        self.set_subtitles(self.find_subtitle(config.subtitle_file), config.subtitles_on)
 
     def _show_in_window(self, sink):
         if self.window:

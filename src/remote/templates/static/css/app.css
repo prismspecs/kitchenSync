@@ -953,6 +953,51 @@ body[data-route="grid"] .view {
     font-family: var(--sans);
 }
 
+/* Subtitles on or off: one in the playback bar for all screens, one on each screen. */
+.dock-subtitles,
+.card-subtitles {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 44px;
+    padding: 0 12px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.dock-subtitles[hidden] {
+    display: none;
+}
+
+.card-subtitles {
+    position: relative;
+    z-index: 2;
+    margin: 0 4px 6px 4px;
+}
+
+.card-subtitles:disabled {
+    opacity: 0.5;
+}
+
+.video-subtitles {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 16px;
+    padding-top: 4px;
+    font-size: 14px;
+}
+
+.video-subtitles [role="alert"] {
+    color: var(--red);
+}
+
+.subtitle-choices {
+    display: grid;
+    gap: 14px;
+}
+
 /* ---------- Detail ---------- */
 
 .detail {

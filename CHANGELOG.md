@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Subtitles: Whisper, Rendering on the Screens, and Web UI Controls (2026-12-15)
+
+- **Subtitles can be made, sent and shown.** `src/subtitles/transcribe.py` runs Whisper (installed into a venv by `tools/setup_whisper.sh`) on a video and writes `<video>.<language>.srt` beside it, reporting progress as JSON lines. Screens draw the file over the video (`src/video/subtitle_control.py`, `gst_driver.py`, `displays_driver.py`; parsing in `src/subtitles/`), per display for screens with a video each. The config keys are `subtitles_on`, `subtitle_file` and `display_subtitles`; an update holding only those keys applies live, with no restart, and any other key still restarts the screen.
+- **The controller keeps this computer's subtitle files** (`src/remote/controller.py`): `.srt` names are accepted by download, upload and receive with the same path checks as videos, listed in the polled state with their video and language words, and sent to the screens when made, added, or when a video is synced. A screen that finishes downloading one applies it at once (`leader.py`, `collaborator.py`). `/api/subtitles/save`, `/api/subtitles/all` and `/api/subtitles/transcribe` take the new controls; screens that report no `subtitles_on` field are never sent subtitle keys, as an older kSync would restart. One transcription runs at a time; `KSYNC_WHISPER_PYTHON` names another interpreter.
+- **Web UI** (`index.html`, `app.js`, `subtitles.js` new, `app.css`): a Subtitles switch for all screens in the playback bar and one on each tile; a Subtitles group in each screen's Settings with a choice per display, applied at once; on the Videos panel, Advanced only, each video's subtitle languages and Transcribe; "Add a video" also takes `.srt`. Recorded in `ksync-interface-design`.
+- Tests: `tests/test_subtitles_controller.py`, `tests/test_web_ui_js.py`, `tests/test_subtitles_srt.py`, `tests/test_subtitles_transcribe.py`, `tests/test_login.py`.
+
 ### Fixed: Main-Grid Video Clips Stuttering & Timeline Display Picker (2026-12-15)
 
 - **Live video previews on the main grid stuttered and flashed back to thumbnails** on high-bitrate videos (`live.js`). Every animation frame hard-seeked whenever playback lagged more than `0.25 s` (faster than a 30–43 Mbps MP4 seek finishes, creating a seek loop), hid canvases during `readyState` seek dips, kept non-wallpaper `<video>` elements detached from the DOM, and redrew full-resolution canvases every frame. `live.js` (and `timeline.js` live-follow) now catch up smoothly via `playbackRate` nudging with a `3 s` hard-seek cooldown, retain the last painted frame across brief seeks, keep off-wallpaper `<video>` elements in an offscreen `.live-deck`, and skip redundant canvas blits.

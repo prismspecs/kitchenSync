@@ -20,6 +20,9 @@ const CRITICAL_KEYS = new Set([
 
 const SECRET_KEYS = new Set(['wifi_password', 'hotspot_password']);
 
+// Saved on their own, at once (see Subtitles): a screen restarts for any other key in the same update.
+const SUBTITLE_KEYS = ['subtitles_on', 'subtitle_file', 'display_subtitles'];
+
 /*
  * The settings page: what goes where, in the order someone meets it. Each tab
  * runs from everyday to specialist, and so does the page as a whole.
@@ -30,6 +33,7 @@ const SETTINGS_TABS = {
     config: [
         { title: 'Screen', keys: ['device_id', 'video_file', 'crop_mode', 'role'] },
         { title: 'Sound', keys: ['enable_audio', 'audio_output'] },
+        { title: 'Subtitles', subtitles: true },
         { title: 'Lights, motors and more', cues: true },
         {
             title: 'WiFi at the venue',
@@ -430,7 +434,7 @@ function isEditingConfig() {
     const active = document.activeElement;
     if (!active || !active.closest) return false;
     if (!['INPUT', 'SELECT', 'TEXTAREA'].includes(active.tagName)) return false;
-    return Boolean(active.closest('.config-form'));
+    return Boolean(active.closest('.config-form')) && !active.closest('[data-subtitles]');
 }
 
 /* ---------- Data requests ---------- */
@@ -478,6 +482,7 @@ async function refresh() {
         state = await response.json();
         stateReceivedAt = performance.now();
         Displays.settle(state.devices || []);
+        Subtitles.settle(state.devices || []);
         setConnection(true);
         autoRequestSnapshots();
         restoreActiveUploadsFromState();
@@ -551,6 +556,7 @@ function render() {
         renderGrid();
     }
     renderMediaSidebar();
+    refreshSubtitleRows(document);
 }
 
 function screens() {
@@ -643,6 +649,11 @@ function renderDock() {
     stop.hidden = playing === false;
     if (focused) (play.hidden ? stop : play).focus();
 
+    const subtitles = dock.querySelector('.dock-subtitles');
+    const capable = connected && screens().some((device) => device.online && Subtitles.supported(device));
+    subtitles.hidden = !capable;
+    subtitles.setAttribute('aria-checked', String(capable && Subtitles.allOn(screens())));
+
     paintDock();
     Look.setVideo(thumbnailUrl(source));
 }
@@ -726,6 +737,7 @@ function renderGrid() {
         Displays.videos(device),
         device.video_driver,
         device.is_optimized,
+        Subtitles.supported(device),
     ]));
     const hasLeader = nodes.some((device) => roleKey(device.role) === 'leader');
 
@@ -806,6 +818,9 @@ function deviceCardHtml(device, isController = false, hasLeader = true) {
                     <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 6h7M15 6h2M3 14h2M10 14h7"/><circle cx="12.5" cy="6" r="2.2"/><circle cx="7.5" cy="14" r="2.2"/></svg>
                 </a>
             </div>
+            ${Subtitles.supported(device) ? `
+                <button class="card-subtitles" type="button" role="switch" aria-checked="false" data-action="subtitles-screen"
+                        data-device="${id}">Subtitles<span class="switch" aria-hidden="true"></span></button>` : ''}
             <dl class="card-facts adv">
                 ${facts.map(([label, value, key]) => `
                     <dt>${label}</dt><dd ${key ? `data-fact="${key}"` : ''} title="${value}">${value}</dd>
@@ -842,6 +857,11 @@ function updateCardLive(card, device) {
     refreshCopyOffers(card);
     card.querySelector('[data-card-dot]').className = `dot dot-${statusKey(device)}`;
     card.querySelector('[data-card-status]').textContent = statusLabel(device);
+    const subtitles = card.querySelector('.card-subtitles');
+    if (subtitles) {
+        subtitles.setAttribute('aria-checked', String(Subtitles.isOn(device)));
+        subtitles.disabled = !device.online;
+    }
 
     Object.entries(liveFacts(device)).forEach(([key, value]) => {
         const el = card.querySelector(`[data-fact="${key}"]`);
@@ -902,6 +922,9 @@ function renderDetail() {
         device.video_file || '',
         device.video_driver || '',
         device.label || '',
+        JSON.stringify(state.subtitle_files || []),
+        JSON.stringify(SUBTITLE_KEYS.map((key) => device.config?.values?.[key] ?? null)),
+        JSON.stringify(device.displays?.subtitles || null),
     ].join('|');
 
     if (document.querySelector('.detail') && (key === detailKey || (formDirty && document.querySelector('.config-form')))) {
@@ -1059,11 +1082,11 @@ function uploadBodyHtml(device, job) {
                        data-upload-input
                        data-device="${esc(deviceId)}"
                        type="file"
-                       accept="video/*,.mkv,.mov,.mp4,.m4v,.hevc"
+                       accept="video/*,.mkv,.mov,.mp4,.m4v,.hevc,.srt"
                        ${disabled ? 'disabled' : ''}>
                 <span class="upload-icon" aria-hidden="true">↑</span>
                 <span class="upload-zone-text">
-                    <strong>${disabled ? 'This screen is not answering' : 'Drop a video here'}</strong>
+                    <strong>${disabled ? 'This screen is not answering' : 'Drop a video or subtitles here'}</strong>
                     <span>${disabled
                         ? 'You can add videos once it is back.'
                         : 'or choose a file'}</span>
@@ -1173,6 +1196,11 @@ function startUpload(deviceId, file) {
         return;
     }
 
+    if (/\.srt$/i.test(file.name)) {
+        uploadSubtitles(file);
+        return;
+    }
+
     const looksLikeVideo = file.type.startsWith('video/')
         || /\.(mp4|mov|mkv|m4v|hevc|avi|webm)$/i.test(file.name);
     if (!looksLikeVideo) {
@@ -1196,6 +1224,21 @@ function startUpload(deviceId, file) {
     } else {
         uploadToDevice(device, file);
     }
+}
+
+/* A subtitle file is small: kept on this computer and sent to every screen, whichever
+   screen's panel it was added in. */
+function uploadSubtitles(file) {
+    const formData = new FormData();
+    formData.append('file', file);
+    fetch('/api/media/upload', { method: 'POST', body: formData })
+        .then(async (response) => {
+            const result = await response.json().catch(() => ({}));
+            if (!response.ok || result.status !== 'ok') throw new Error(result.message || `HTTP ${response.status}`);
+            toast(`Subtitles added: ${file.name}`, 'ok');
+            refresh();
+        })
+        .catch((error) => toast(`The subtitles were not added: ${error.message}`, 'error'));
 }
 
 function uploadLocalFile(device, file) {
@@ -1443,7 +1486,8 @@ function renderConfig(device, tab) {
 
     const values = config.values || {};
     const fields = new Map((config.fields || []).map((field) => [field.key, field]));
-    const known = new Set(Object.values(SETTINGS_TABS).flat().flatMap((group) => group.keys || []));
+    // Subtitles are placed by renderSubtitleChoices, not as plain fields.
+    const known = new Set([...Object.values(SETTINGS_TABS).flat().flatMap((group) => group.keys || []), ...SUBTITLE_KEYS]);
     const other = [...fields.keys()].filter((key) => !known.has(key));
     const panels = Object.entries(SETTINGS_TABS).map(([name, groups]) => {
         const all = name === 'advanced' && other.length ? [...groups, { title: 'Other', keys: other }] : groups;
@@ -1478,6 +1522,8 @@ function renderConfig(device, tab) {
 function renderSettingsGroup(group, fields, values, device) {
     const body = group.cues
         ? renderCueOutputs(device)
+        : group.subtitles
+        ? renderSubtitleChoices(device)
         : group.keys.filter((key) => fields.has(key) && !(key === 'video_file' && Displays.isOffered(device))).map((key) => renderField(fields.get(key), values[key])).join('');
     if (!body) return '';
     return `
@@ -1658,7 +1704,7 @@ async function saveConfig(form) {
     const entered = readFormValues(form);
     const base = device?.config?.values || {};
 
-    const changed = Object.keys(entered).filter((key) => {
+    const changed = Object.keys(entered).filter((key) => !SUBTITLE_KEYS.includes(key)).filter((key) => {
         const before = base[key];
         const after = entered[key];
         if (typeof after === 'boolean' || typeof before === 'boolean') {
@@ -1880,6 +1926,7 @@ function renderMedia(device) {
                             aria-label="Choose ${esc(videoTitle(item.name))}"
                             ${device.online ? '' : 'disabled'}>Choose</button>
                 `}
+                ${hasLocalCopy(item.name) ? subtitleRowHtml(item.name) : ''}
                 <div class="video-details adv">${esc(details)}${current ? `
                     <button class="btn btn-small" type="button" data-action="load-video"
                             data-device="${esc(device.device_id)}" data-file="${esc(item.name)}"
@@ -1951,6 +1998,130 @@ async function loadVideo(deviceId, filename) {
     } catch (error) {
         toast(`Load failed: ${error.message}`, 'error');
     }
+}
+
+/* ---------- Subtitles ---------- */
+
+const transcribeRefused = new Map();    // video name -> why the last try was refused
+
+async function switchAllSubtitles() {
+    const on = !Subtitles.allOn(screens());
+    try {
+        await Subtitles.setAll(screens(), on);
+        renderDock();
+        render();
+        window.setTimeout(() => screens().forEach((device) => requestConfig(device.device_id, true)), 1500);
+    } catch (error) {
+        toast(`The subtitles were not changed: ${error.message}`, 'error');
+    }
+}
+
+async function switchScreenSubtitles(deviceId) {
+    const device = deviceById(deviceId);
+    if (!device) return;
+    try {
+        await Subtitles.save(device, { subtitles_on: !Subtitles.isOn(device) });
+        render();
+        window.setTimeout(() => requestConfig(deviceId, true), 1500);
+    } catch (error) {
+        toast(`The subtitles were not changed: ${error.message}`, 'error');
+    }
+}
+
+/* One choice for each display, in the settings of the screen. */
+function renderSubtitleChoices(device) {
+    if (!Subtitles.supported(device)) return '';
+    const files = state.subtitle_files || [];
+    const rows = Subtitles.rows(device);
+    const id = esc(device.device_id);
+    const choices = rows.map((row, index) => {
+        const current = Subtitles.fileOf(device, row);
+        const known = files.some((file) => file.name === current);
+        const options = Subtitles.groups(files).map((group) => `
+            <optgroup label="${esc(group.video ? videoTitle(group.video) : 'Other subtitles')}">
+                ${group.files.map((file) => `<option value="${esc(file.name)}" ${file.name === current ? 'selected' : ''}>${esc(file.language)}</option>`).join('')}
+            </optgroup>`).join('');
+        return `
+            <div class="field">
+                <label class="field-label" for="subtitle-${index}">${esc(row.name || 'Language')}</label>
+                <select id="subtitle-${index}" data-subtitle-choice data-device="${id}" data-output="${esc(row.output)}"
+                        data-main="${row.main}" ${device.online ? '' : 'disabled'}>
+                    <option value="">None</option>
+                    ${current && !known ? `<option value="${esc(current)}" selected>${esc(current)}</option>` : ''}
+                    ${options}
+                </select>
+                <p class="field-help adv" data-subtitle-name>${current ? esc(current) : 'No file'}</p>
+            </div>`;
+    }).join('');
+    const note = files.length ? '' : '<p class="field-help">This computer has no subtitle files yet. Add one in the Videos tab.</p>';
+    return `<div data-subtitles class="subtitle-choices">${choices}${note}</div>`;
+}
+
+async function chooseSubtitles(select) {
+    const device = deviceById(select.dataset.device);
+    if (!device) return;
+    const row = Subtitles.rows(device).find((item) => item.output === select.dataset.output);
+    if (!row) return;
+    const name = select.closest('.field')?.querySelector('[data-subtitle-name]');
+    if (name) name.textContent = select.value || 'No file';
+    try {
+        // Chosen means shown: with no file, nothing could be shown.
+        await Subtitles.save(device, Subtitles.updatesFor(device, row, select.value));
+        if (select.value && !Subtitles.isOn(device)) await Subtitles.save(device, { subtitles_on: true });
+        window.setTimeout(() => requestConfig(device.device_id, true), 1500);
+    } catch (error) {
+        toast(`The subtitles were not changed: ${error.message}`, 'error');
+    }
+}
+
+/* The subtitles of a video of this computer, and the button that makes them.
+   Polls only touch the words, like the copy offers. */
+function subtitleRow(video) {
+    const files = state?.subtitle_files || [];
+    const jobs = state?.transcribe_jobs || {};
+    const job = jobs[video];
+    const busy = Object.values(jobs).some((item) => item.status === 'running');
+    const known = Subtitles.languagesOf(files, video);
+    const words = known ? `Subtitles: ${known}` : 'No subtitles';
+    if (job?.status === 'running') {
+        const text = `Transcribing: ${Math.floor((job.progress || 0) * 100)}%`;
+        return { sig: text, html: `<span role="status">${esc(text)}</span>` };
+    }
+    const why = transcribeRefused.get(video) || (job?.status === 'error' ? job.error : '');
+    const label = Subtitles.hasSpoken(files, video) ? 'Transcribe again' : 'Transcribe';
+    return {
+        sig: [words, label, why, busy].join('|'),
+        html: `<span>${esc(words)}</span>
+            ${why ? `<span role="alert">${esc(why)}</span>` : ''}
+            <button class="btn btn-small" type="button" data-transcribe data-file="${esc(video)}" ${busy ? 'disabled' : ''}>${label}</button>`,
+    };
+}
+
+function subtitleRowHtml(video) {
+    const row = subtitleRow(video);
+    return `<div class="video-subtitles adv" data-subtitles-of="${esc(video)}" data-sig="${esc(row.sig)}">${row.html}</div>`;
+}
+
+function refreshSubtitleRows(root) {
+    root.querySelectorAll('[data-subtitles-of]').forEach((el) => {
+        const row = subtitleRow(el.dataset.subtitlesOf);
+        if (el.dataset.sig === row.sig) return;
+        el.dataset.sig = row.sig;
+        el.innerHTML = row.html;
+    });
+}
+
+async function startTranscribing(button) {
+    const video = button.dataset.file;
+    button.disabled = true;
+    transcribeRefused.delete(video);
+    try {
+        await postJson('/api/subtitles/transcribe', { filename: video });
+        state.transcribe_jobs = { ...state.transcribe_jobs, [video]: { status: 'running', progress: 0, error: '' } };
+    } catch (error) {
+        transcribeRefused.set(video, error.message);
+    }
+    refreshSubtitleRows(document);
 }
 
 /* ---------- Rendering: logs ---------- */
@@ -2075,6 +2246,12 @@ async function scanNetwork() {
 }
 
 document.addEventListener('click', (event) => {
+    const transcribe = event.target.closest('[data-transcribe]');
+    if (transcribe) {
+        event.stopPropagation();
+        startTranscribing(transcribe);
+        return;
+    }
     const copy = event.target.closest('[data-copy-start]');
     if (copy) {
         event.stopPropagation();
@@ -2101,6 +2278,12 @@ document.addEventListener('click', (event) => {
             break;
         case 'scan':
             scanNetwork();
+            break;
+        case 'subtitles-all':
+            switchAllSubtitles();
+            break;
+        case 'subtitles-screen':
+            switchScreenSubtitles(deviceId);
             break;
         case 'play-all':
             sendTransport(true);
@@ -2154,7 +2337,7 @@ document.addEventListener('submit', (event) => {
 
 ['input', 'change'].forEach((eventName) => {
     document.addEventListener(eventName, (event) => {
-        if (event.target.closest && event.target.closest('.config-form')) {
+        if (event.target.closest && event.target.closest('.config-form') && !event.target.closest('[data-subtitles]')) {
             formDirty = true;
         }
     });
@@ -2166,6 +2349,7 @@ document.addEventListener('input', (event) => {
 
 document.addEventListener('change', (event) => {
     if (event.target.matches?.('[data-display-rule]')) setDisplayRule(event.target);
+    if (event.target.matches?.('[data-subtitle-choice]')) chooseSubtitles(event.target);
     const input = event.target.closest?.('[data-upload-input]');
     if (!input) return;
     const deviceId = input.dataset.device;
