@@ -208,6 +208,8 @@ Sources of truth on each device:
 - `logs/sync_deviation.csv` (collaborator, `enable_deviation_log = true`) —
   `timestamp, leader_time, video_pos, deviation, rate, hard_seeks` for every
   processed tick, both sync modes. Plot this before touching parameters.
+  Past 20 MB (about 70 min of playing) it moves to `sync_deviation.1.csv`, replacing
+  the older part, so the two hold the newest 70-140 minutes and at most 40 MB.
 - Web UI with **Advanced** on — drift, latency and player on each screen tile; rate and
   hard seeks on its settings page. The Classic UI still shows `Dev`, `Rate`, `Hard Seeks`.
 - `logs/startup_crash.log` — import-time/boot crashes.

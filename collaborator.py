@@ -38,6 +38,12 @@ from core.node_common import (
 from ui.displays import DisplayReport
 from ui.window_manager import hide_mouse_cursor
 
+# The deviation log gets a row per sync tick, about 17 MB an hour of playing.
+# Past this size it moves to sync_deviation.1.csv (replacing the older part)
+# and starts again: at most twice this on disk, the newest 70-140 minutes.
+DEVIATION_LOG_MAX_BYTES = 20 * 1024 * 1024
+DEVIATION_LOG_HEADER = "timestamp,leader_time,video_pos,deviation,rate,hard_seeks\n"
+
 
 install_startup_crash_logger(Path(__file__).parent)
 
@@ -154,12 +160,21 @@ class CollaboratorPi:
         log_dir = Path(__file__).parent / "logs"
         log_dir.mkdir(exist_ok=True)
         self.deviation_log_path = log_dir / "sync_deviation.csv"
-        if not self.deviation_log_path.exists() or self.deviation_log_path.stat().st_size == 0:
-            try:
+        try:
+            if self.deviation_log_path.exists() and self.deviation_log_path.stat().st_size > DEVIATION_LOG_MAX_BYTES:
+                self._rotate_deviation_log()
+            elif not self.deviation_log_path.exists() or self.deviation_log_path.stat().st_size == 0:
                 with open(self.deviation_log_path, "w") as f:
-                    f.write("timestamp,leader_time,video_pos,deviation,rate,hard_seeks\n")
-            except Exception as e:
-                log_error(f"Failed to initialize deviation CSV: {e}", component="collaborator")
+                    f.write(DEVIATION_LOG_HEADER)
+        except Exception as e:
+            log_error(f"Failed to initialize deviation CSV: {e}", component="collaborator")
+
+    def _rotate_deviation_log(self) -> None:
+        """Move the full log to sync_deviation.1.csv, replacing the older part, and start a new one."""
+        path = self.deviation_log_path
+        os.replace(path, path.with_name(path.stem + ".1" + path.suffix))
+        with open(path, "w") as f:
+            f.write(DEVIATION_LOG_HEADER)
 
     def run(self) -> None:
         """Main execution loop"""
@@ -715,6 +730,9 @@ class CollaboratorPi:
         try:
             with open(self.deviation_log_path, "a") as f:
                 f.write(f"{now:.6f},{leader_time:.6f},{video_pos:.6f},{deviation:.6f},{self._current_playback_rate:.4f},{self.hard_seek_count}\n")
+                full = f.tell() > DEVIATION_LOG_MAX_BYTES
+            if full:
+                self._rotate_deviation_log()
         except Exception:
             pass
 

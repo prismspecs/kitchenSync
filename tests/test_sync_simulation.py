@@ -194,6 +194,46 @@ class SyncSimulationTest(unittest.TestCase):
         finally:
             shutil.rmtree(temp_dir)
 
+    def test_deviation_log_rolls_over_at_its_size_limit(self):
+        """A full log moves to sync_deviation.1.csv, replacing the older part, and a new one starts."""
+        import tempfile
+        import shutil
+        import collaborator as collaborator_module
+
+        temp_dir = tempfile.mkdtemp()
+        try:
+            config = MockConfig(kp=0.1, max_samples=5)
+            config.enable_deviation_log = False
+            collab = self.get_collaborator(config)
+            collab.enable_deviation_log = True
+            header = collaborator_module.DEVIATION_LOG_HEADER
+            log_dir = Path(temp_dir) / "logs"
+            log_dir.mkdir()
+            # A log left far past the limit by an older kSync.
+            (log_dir / "sync_deviation.csv").write_text(header + "0,0,0,0,1,0\n" * 400)
+
+            with patch.object(collaborator_module, "DEVIATION_LOG_MAX_BYTES", 2000), \
+                 patch.object(collaborator_module, "__file__", str(Path(temp_dir) / "collaborator.py")):
+                collab._init_deviation_log()
+                # At startup the oversized log is moved aside and a new one begun.
+                self.assertEqual((log_dir / "sync_deviation.csv").read_text(), header)
+                self.assertGreater((log_dir / "sync_deviation.1.csv").stat().st_size, 2000)
+
+                for i in range(200):
+                    collab._log_deviation(1000.0 + i, float(i), float(i), 0.001)
+
+            newest = (log_dir / "sync_deviation.csv").read_text()
+            previous = (log_dir / "sync_deviation.1.csv").read_text()
+            self.assertTrue(newest.startswith(header))
+            self.assertTrue(previous.startswith(header))
+            self.assertLessEqual(len(newest), 2100)
+            self.assertLessEqual(len(previous), 2100)  # the old 400-row log is gone
+            self.assertIn("1199.000000,", newest.splitlines()[-1])
+            self.assertEqual(sorted(x.name for x in log_dir.iterdir()),
+                             ["sync_deviation.1.csv", "sync_deviation.csv"])
+        finally:
+            shutil.rmtree(temp_dir)
+
     def test_netclock_sync_mode(self):
         """Verify netclock sync mode handling."""
         config = MockConfig(kp=0.1, max_samples=5)

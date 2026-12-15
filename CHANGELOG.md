@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed: The Sync Record Filled a Pi's Card (2026-12-15)
+
+- **`logs/sync_deviation.csv` grew without end**, a row per sync tick, about 17 MB an hour of playing. On a Pi it had reached 237 MB of a card with 1.1 GB free. Past 20 MB it now moves to `sync_deviation.1.csv`, replacing the older part, and starts again, so the two files hold the newest 70-140 minutes and never more than 40 MB. A record already past the limit is moved aside when the player starts, and is gone at the next rollover.
+- Code: `collaborator.py`. Tests: `tests/test_sync_simulation.py`.
+
 ### Fixed: A Video Sent to a Screen Arrived Scrambled (2026-12-15)
 
 - **Every screen fetched a sent video twice at once.** The controller sends each command twice, straight to the screen and as a broadcast, and neither the leader nor a collaborator ignored the repeat. When the second download started after the first had written something, it asked only for the rest and appended it while the first kept writing: two videos sent to the mini PC came out 0.6 MB and 140 MB too long and would not play right. Whether it happened was down to timing; a Pi got lucky the same afternoon. A screen now fetches a file once and drops a repeat that arrives while it runs. The same holds for "Copy it from <screen>", whose repeat the controller refused but which still read the file twice.
