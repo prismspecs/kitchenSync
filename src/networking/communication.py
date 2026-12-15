@@ -8,6 +8,7 @@ import json
 import re
 import socket
 import struct
+import subprocess
 import threading
 import time
 from typing import Callable, Optional, Dict, Any
@@ -24,31 +25,45 @@ class NetworkError(Exception):
 
 
 def _get_broadcast_address():
-    """Get appropriate broadcast address, prioritizing local subnet broadcast"""
+    """The broadcast address of the network the ticks go out on.
+
+    The subnet's own broadcast address comes from `ip`, so it is right for any
+    netmask and needs no internet: on the leader's own hotspot there is no
+    route to 8.8.8.8 at all. The route to 8.8.8.8, where there is one, only
+    picks which network that is when there are two (WiFi and cable).
+    """
+    local_ip = None
     try:
-        # Get local IP to determine network
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        # Doesn't need to connect, just needs to pick an interface
-        s.connect(("8.8.8.8", 80))
+        s.connect(("8.8.8.8", 80))  # sends nothing; picks the default route's interface
         local_ip = s.getsockname()[0]
         s.close()
-
-        # Calculate broadcast for common /24 network
-        ip_parts = local_ip.split(".")
-        if len(ip_parts) == 4:
-            broadcast = f"{ip_parts[0]}.{ip_parts[1]}.{ip_parts[2]}.255"
-            return broadcast
     except Exception:
         pass
 
-    # Fallback: Try standard broadcast
     try:
-        test_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        test_sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-        test_sock.close()
-        return "255.255.255.255"
+        output = subprocess.check_output(
+            ["ip", "-4", "-o", "addr", "show", "scope", "global"],
+            stderr=subprocess.DEVNULL, text=True, timeout=2,
+        )
+        # e.g. "2: eth0    inet 192.168.1.5/24 brd 192.168.1.255 scope global eth0"
+        for line in output.splitlines():
+            parts = line.split()
+            if "inet" not in parts or "brd" not in parts:
+                continue
+            address = parts[parts.index("inet") + 1].split("/")[0]
+            broadcast = parts[parts.index("brd") + 1] if parts.index("brd") + 1 < len(parts) else None
+            if broadcast and (local_ip is None or address == local_ip):
+                return broadcast
     except Exception:
-        return "192.168.1.255" # Final sane default
+        pass
+
+    if local_ip:
+        # No `ip` (not Linux): guess a /24 network.
+        ip_parts = local_ip.split(".")
+        if len(ip_parts) == 4:
+            return f"{ip_parts[0]}.{ip_parts[1]}.{ip_parts[2]}.255"
+    return "255.255.255.255"
 
 
 def _hide_passwords(text: str) -> str:

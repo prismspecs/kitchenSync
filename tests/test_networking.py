@@ -12,6 +12,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
+from unittest.mock import patch
+
+from networking import communication
 from networking.communication import CommandListener, CommandManager, SyncBroadcaster, _hide_passwords
 
 
@@ -160,6 +163,47 @@ class TestKernelTimestampExtraction(unittest.TestCase):
         ancdata = [(socket.SOL_SOCKET, 999, b"invalid")]
         ts = _extract_kernel_timestamp(ancdata)
         self.assertIsNone(ts)
+
+
+class TestBroadcastAddress(unittest.TestCase):
+    """Ticks go to the subnet's own broadcast address, internet or not."""
+
+    IP_OUTPUT = (
+        "2: eth0    inet 192.168.178.30/24 brd 192.168.178.255 scope global dynamic eth0\n"
+        "3: wlan0    inet 10.42.0.1/16 brd 10.42.255.255 scope global wlan0\n"
+    )
+
+    def _route_to(self, local_ip):
+        class FakeSocket:
+            def __init__(self, *args):
+                pass
+
+            def connect(self, address):
+                if local_ip is None:
+                    raise OSError("Network is unreachable")
+
+            def getsockname(self):
+                return (local_ip, 0)
+
+            def close(self):
+                pass
+        return patch.object(communication.socket, "socket", FakeSocket)
+
+    def test_no_internet_uses_the_first_network(self):
+        with self._route_to(None), patch.object(communication.subprocess, "check_output", return_value=self.IP_OUTPUT):
+            self.assertEqual(communication._get_broadcast_address(), "192.168.178.255")
+
+    def test_two_networks_use_the_one_with_the_route(self):
+        with self._route_to("10.42.0.1"), patch.object(communication.subprocess, "check_output", return_value=self.IP_OUTPUT):
+            self.assertEqual(communication._get_broadcast_address(), "10.42.255.255")
+
+    def test_no_ip_command_guesses_a_24(self):
+        with self._route_to("10.0.5.7"), patch.object(communication.subprocess, "check_output", side_effect=FileNotFoundError):
+            self.assertEqual(communication._get_broadcast_address(), "10.0.5.255")
+
+    def test_nothing_known_is_the_global_broadcast(self):
+        with self._route_to(None), patch.object(communication.subprocess, "check_output", side_effect=FileNotFoundError):
+            self.assertEqual(communication._get_broadcast_address(), "255.255.255.255")
 
 
 if __name__ == "__main__":

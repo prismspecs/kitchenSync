@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed: Sync Ticks on a Network Without Internet (2026-12-15)
+
+- **The leader found its broadcast address by asking for a route to 8.8.8.8** and guessed a /24 network from it. On a network with no internet, such as the leader's own hotspot, there is no such route, and it fell back to 255.255.255.255. It now reads the subnet's own broadcast address from `ip`, right for any netmask; the route only chooses between two networks (WiFi and cable). Brought over from the `fix-offline-lan-ip` branch (January 2026), which never reached `main`.
+
 ### Fixed: setup.sh Installs iptables on a Pi Too (2026-12-15)
 
 - **A Pi leader's hotspot never sent phones to the setup page.** The redirect (port 80 to the portal on 8081) is an `iptables` rule that `setup.sh` writes on every platform, but it installed `iptables` only on PCs, and Raspberry Pi OS 13 does not ship it. Found on `ks-pi-2457`, a Pi 4 on Raspberry Pi OS 13. `iptables` is now in the common package list.
