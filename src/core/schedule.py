@@ -7,6 +7,7 @@ Handles loading, saving, and editing MIDI schedules
 import ipaddress
 import json
 import math
+import re
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Tuple
 
@@ -34,7 +35,8 @@ class ScheduleError(Exception):
 MAX_SCHEDULE_CUES = 250
 MAX_SCHEDULE_BYTES = 24 * 1024
 MAX_SCHEDULE_LAYERS = 64
-LAYER_PROTOCOLS = ("osc", "midi", "dmx")
+LAYER_PROTOCOLS = ("osc", "midi", "dmx", "wiz")
+MAX_LAYER_BULBS = 32
 
 
 def _whole(value: Any, low: int, high: int) -> bool:
@@ -62,6 +64,47 @@ def _check_dmx(cue: Dict[str, Any], name: str) -> None:
         raise ScheduleError(f"{name} fade must be between 0 and 3600 seconds")
 
 
+def _bulb_macs(value: Any) -> Optional[List[str]]:
+    """A list of bulb MAC addresses, lowercase and without colons or dashes. None if it is not one."""
+    if not isinstance(value, list):
+        return None
+    macs = []
+    for mac in value:
+        if not isinstance(mac, str):
+            return None
+        mac = mac.lower().replace(":", "").replace("-", "")
+        if not re.fullmatch(r"[0-9a-f]{12}", mac):
+            return None
+        macs.append(mac)
+    return macs
+
+
+def _check_wiz(cue: Dict[str, Any], name: str) -> None:
+    """Fill in and check the keys of a Bulbs cue (WiZ smart bulbs). No bulbs means every bulb found."""
+    macs = _bulb_macs(cue.setdefault("bulbs", []))
+    brightness, fade = cue.setdefault("brightness", 100), cue.setdefault("fade", 0)
+    if macs is None:
+        raise ScheduleError(f"{name} needs the bulbs as a list of MAC addresses, or none")
+    if len(macs) > MAX_LAYER_BULBS or len(set(macs)) != len(macs):
+        raise ScheduleError(f"{name} can name {MAX_LAYER_BULBS} bulbs at most, each once")
+    cue["bulbs"] = macs
+    looks = [key for key in ("color", "white", "scene") if key in cue]
+    if len(looks) != 1:
+        raise ScheduleError(f"{name} needs a colour, a white or a scene" if not looks else f"{name} needs only one of colour, white and scene")
+    if "color" in cue:
+        if not isinstance(cue["color"], str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", cue["color"]):
+            raise ScheduleError(f"{name} colour must look like #ff3300")
+        cue["color"] = cue["color"].lower()
+    elif "white" in cue and not _whole(cue["white"], 2200, 6500):
+        raise ScheduleError(f"{name} white must be between 2200 and 6500")
+    elif "scene" in cue and not _whole(cue["scene"], 1, 32):
+        raise ScheduleError(f"{name} scene must be between 1 and 32")
+    if not _whole(brightness, 0, 100):
+        raise ScheduleError(f"{name} brightness must be between 0 and 100")
+    if isinstance(fade, bool) or not isinstance(fade, (int, float)) or not 0 <= fade <= 3600:
+        raise ScheduleError(f"{name} fade must be between 0 and 3600 seconds")
+
+
 def validate_schedule_layers(layers: Any) -> List[Dict[str, Any]]:
     """Check the layers of the timeline editor, in their order on the page.
 
@@ -71,6 +114,7 @@ def validate_schedule_layers(layers: Any) -> List[Dict[str, Any]]:
     if not isinstance(layers, list) or len(layers) > MAX_SCHEDULE_LAYERS:
         raise ScheduleError(f"Layers must be a list of at most {MAX_SCHEDULE_LAYERS}")
     names = set()
+    layers = [dict(layer) if isinstance(layer, dict) else layer for layer in layers]
     for layer in layers:
         name = layer.get("name") if isinstance(layer, dict) else None
         if not isinstance(name, str) or not name.strip() or len(name) > 60 or name in names:
@@ -80,7 +124,12 @@ def validate_schedule_layers(layers: Any) -> List[Dict[str, Any]]:
             raise ScheduleError(f"Layer {name} has unsupported protocol '{layer.get('protocol')}'")
         if not isinstance(layer.get("muted", False), bool):
             raise ScheduleError(f"Layer {name} is either muted or not")
-    return [dict(layer) for layer in layers]
+        if layer["protocol"] == "wiz" and "bulbs" in layer:
+            macs = _bulb_macs(layer["bulbs"])
+            if macs is None or len(macs) > MAX_LAYER_BULBS or len(set(macs)) != len(macs):
+                raise ScheduleError(f"Layer {name} needs its bulbs as a list of at most {MAX_LAYER_BULBS} different MAC addresses, or none")
+            layer["bulbs"] = macs
+    return layers
 
 
 def validate_schedule(contents: Any) -> Tuple[Optional[List[Dict[str, Any]]], List[Dict[str, Any]]]:
@@ -145,6 +194,8 @@ def validate_schedule_cues(cues: Any) -> List[Dict[str, Any]]:
             cue["args"] = args
         elif protocol == "dmx":
             _check_dmx(cue, f"DMX cue {index + 1}")
+        elif protocol == "wiz":
+            _check_wiz(cue, f"Bulbs cue {index + 1}")
         elif protocol is not None:
             raise ScheduleError(f"Cue {index + 1} has unsupported protocol '{protocol}'")
 

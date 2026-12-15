@@ -6,6 +6,16 @@
 
 - **Dropping a video on "Drop a video here" did nothing**, and had never worked: the page looked for the screen's name on the wrong attribute, found none, and stopped without a word. "Choose a file" was not affected. One line in `static/js/app.js`.
 
+### Bulbs: WiZ Smart Bulbs as a Timeline Layer (2026-12-15)
+
+- **A fourth kind of layer, Bulbs**, beside OSC, MIDI and DMX, for WiZ Wi-Fi bulbs. A cue sets a colour, a white (Candle to Cool, 2200–6500 K), one of WiZ's 32 scenes, or Off, with a brightness and a fade. Off keeps the colour, so the next cue can fade up from it. Only the leader sends, as with OSC and DMX.
+- **The layer finds the bulbs itself.** Tick the ones it controls, or none for every bulb found. **Blink** flashes one so you can see which it is. Bulbs are named by their MAC address ("Bulb D128"), never by IP address, and looked up again by broadcast when the schedule loads, at Play and every 30 seconds.
+- **Fades are sent by kSync** at 20 steps a second, since the bulbs have no fade of their own: colours mix as RGB, whites by kelvin, and a scene fades only its brightness.
+- **"Try it now" says what the bulbs answered:** "Both bulbs answered.", which bulb did not, or that the bulbs refuse commands until **Allow all controls** is on in the WiZ app.
+- Tried from a computer on two bulbs: colour, fade, scene, dimming a scene, fade to off, blink. Every command was answered in 0.03–0.13 s. Not yet run on a Pi leader during a show.
+- `schedule.json` cues with `"protocol": "wiz"` carry `bulbs`, one of `color`/`white`/`scene`, `brightness` and `fade`. Leaders now list the layer kinds they know (`protocols`), and the page offers Bulbs only on a leader that knows them.
+- Code: `src/protocols/wiz_handler.py`, `src/core/schedule.py`, `leader.py`, `src/remote/controller.py` (`/api/bulbs/find`, `/api/bulbs/blink`), `static/js/cues.js`, `timeline.js`. Tests: `tests/test_protocol_schedule.py`, `tests/test_leader_transport.py`. Docs: `docs/SMART_LIGHTS.md`.
+
 ### A Quiet Boot with the kSync Logo on Mini PCs (2026-12-15)
 
 - **Mini PCs no longer show the GRUB menu or any boot text.** From the PC maker's logo to the film, the screen shows the kSync idle screen saying "Starting", then "Awaiting command". Esc right after the maker's logo still opens the boot menu, and Esc during the splash shows the boot messages. Raspberry Pis are unchanged.

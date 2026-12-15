@@ -20,6 +20,10 @@ const Timeline = (() => {
     let saving = false;
     let note = '';                  // what saving led to
     let undoSteps = [];
+    let found = [];                 // the bulbs the last find saw: { mac, host, model, on }
+    let findState = 'not yet';      // not yet, looking, done or failed
+    let findMessage = '';           // why the last find failed, in the leader's words
+    const blinking = new Set();     // bulbs asked to blink, waiting for the answer
 
     let screenId = null;            // whose picture is shown
     let selectedId = null;          // the cue whose form is open
@@ -166,6 +170,10 @@ const Timeline = (() => {
         const seconds = Number(text.trim().replace(',', '.') || 0);
         if (!Number.isFinite(seconds) || seconds < 0 || seconds > 3600) throw new Error('A fade is a number of seconds, up to 3600.');
         return seconds;
+    }
+
+    function parseBrightness(text) {
+        return parseWhole(text, 10, 100, 'Brightness');
     }
 
     /* ---------- Loading, saving, undo ---------- */
@@ -348,6 +356,25 @@ const Timeline = (() => {
         value: (cue, text) => { cue.value = parseWhole(text, 0, 127, 'A value'); },
         values: (cue, text) => { cue.values = parseLevels(text, cue.channel); },
         fade: (cue, text) => { cue.fade = parseFade(text); },
+        light: (cue, kind) => {
+            if (kind === 'off') {
+                cue.brightness = 0;
+                return;
+            }
+            // The cue keeps the look it has; another kind replaces it. Black is off, not a look.
+            if (cue[kind] === undefined || (kind === 'color' && cue.color === '#000000')) {
+                ['color', 'white', 'scene'].forEach((key) => { delete cue[key]; });
+                cue[kind] = { color: '#ffffff', white: 2700, scene: 1 }[kind];
+            }
+            if (!cue.brightness) cue.brightness = 100;
+        },
+        color: (cue, text) => {
+            if (!/^#[0-9a-f]{6}$/i.test(text.trim())) throw new Error('A colour is six digits after a hash, like #ff3300.');
+            cue.color = text.trim().toLowerCase();
+        },
+        white: (cue, text) => { cue.white = parseWhole(text, 2200, 6500, 'A white'); },
+        scene: (cue, text) => { cue.scene = parseWhole(text, 1, 32, 'A scene'); },
+        brightness: (cue, text) => { cue.brightness = parseBrightness(text); },
     };
 
     /* ---------- Changing layers ---------- */
@@ -442,6 +469,17 @@ const Timeline = (() => {
 
     /* ---------- Forms ---------- */
 
+    /* After a change: one undo step per visit to a field, and the page learns it. */
+    function recordChange(before, visit) {
+        if (editedField !== visit) {
+            undoSteps.push(before);
+            if (undoSteps.length > UNDO_STEPS) undoSteps.shift();
+            editedField = visit;
+        }
+        dirty = true;
+        note = '';
+    }
+
     /* finished: the person has left the field, so a value that cannot be read is
        now worth mentioning. */
     function editField(input, finished) {
@@ -465,14 +503,8 @@ const Timeline = (() => {
         if (snapshot() !== before) {
             if (!['label', 'time', 'lane'].includes(name)) freshId = null;
             // One undo step per visit to a field, not one per letter.
-            const visit = `${selectedId}/${name}`;
-            if (editedField !== visit) {
-                undoSteps.push(before);
-                editedField = visit;
-            }
-            dirty = true;
-            note = '';
-            if (['command', 'lane', 'protocol'].includes(name)) {
+            recordChange(before, `${selectedId}/${name}`);
+            if (['command', 'lane', 'protocol', 'light'].includes(name)) {
                 // Other choices, other fields.
                 renderSide();
                 find(`[data-tl-field="${name}"]${name === 'protocol' ? ':checked' : ''}`)?.focus({ preventScroll: true });
@@ -489,8 +521,8 @@ const Timeline = (() => {
         if (!cue) return;
         button.disabled = true;
         try {
-            await postJson('/api/schedule/test', { device_id: leaderId, cue });
-            toast(`Sent: ${Cues.message(cue)}`);
+            const reply = await postJson('/api/schedule/test', { device_id: leaderId, cue });
+            toast(reply?.message || `Sent: ${Cues.message(cue)}`);
         } catch (error) {
             toast(`Not sent: ${error.message}`, 'error');
         } finally {
@@ -717,6 +749,7 @@ const Timeline = (() => {
         editedField = null;
         const cue = cueById(selectedId);
         const layer = layerNamed(selectedLayer);
+        if (layer && !cue && layer.protocol === 'wiz' && findState === 'not yet' && knowsBulbs()) window.setTimeout(findBulbs, 0);
         side.innerHTML = cue ? cueFormHtml(cue) : layer ? layerFormHtml(layer) : `
             <h2 class="tl-title">${esc(screenName(screen()))}</h2>
             <p class="tl-sentence" data-tl-sentence></p>
@@ -753,6 +786,28 @@ const Timeline = (() => {
                placeholder="${esc(placeholder)}" value="${esc(value)}" ${writable() ? '' : 'disabled'}>
     `;
 
+    function bulbsCommandFields(cue) {
+        const light = cue.brightness === 0 || String(cue.color || '').toLowerCase() === '#000000' ? 'off' : Cues.lightOf(cue);
+        let look = '';
+        if (light === 'color') {
+            look = `
+                <div class="tl-field">
+                    <label for="tl-color">Colour</label>
+                    <input id="tl-color" type="color" data-tl-field="color" value="${esc(/^#[0-9a-f]{6}$/i.test(cue.color || '') ? cue.color : '#ffffff')}" ${writable() ? '' : 'disabled'}>
+                </div>`;
+        } else if (light === 'white') {
+            const whites = Cues.WHITES.map(([kelvin, word]) => [String(kelvin), `${word}, ${kelvin} K`]);
+            if (!Cues.WHITES.some(([kelvin]) => kelvin === cue.white)) whites.push([String(cue.white), `${cue.white} K`]);
+            look = choice('white', 'White', whites, String(cue.white));
+        } else if (light === 'scene') {
+            look = choice('scene', 'Scene', Cues.SCENES.map((name, at) => [String(at + 1), name]), String(cue.scene));
+        }
+        return choice('light', 'Light', [['color', 'Colour'], ['white', 'White'], ['scene', 'Scene'], ['off', 'Off']], light)
+            + look
+            + (light === 'off' ? '' : field('brightness', 'Brightness, 10 to 100', cue.brightness ?? 100, whole))
+            + field('fade', 'Fade, in seconds', cue.fade || 0, { extra: 'inputmode="decimal"' });
+    }
+
     /* Only the command. Where it goes belongs to the layer. */
     function commandFields(cue) {
         switch (Cues.protocolOf(cue)) {
@@ -760,6 +815,7 @@ const Timeline = (() => {
                 + field('args', 'Values', Cues.formatValues(cue.args), { extra: 'placeholder="1"' });
             case 'dmx': return field('values', 'Level, 0 to 255', cue.values.join(', '), whole)
                 + field('fade', 'Fade, in seconds', cue.fade || 0, { extra: 'inputmode="decimal"' });
+            case 'wiz': return bulbsCommandFields(cue);
             default:
         }
         const command = Cues.midiCommand(cue);
@@ -772,7 +828,8 @@ const Timeline = (() => {
 
     function cueFormHtml(cue) {
         const off = writable() ? '' : 'disabled';
-        const canTry = Cues.protocolOf(cue) !== 'osc' || schedule.osc_enabled;
+        const protocol = Cues.protocolOf(cue);
+        const canTry = protocol === 'osc' ? schedule.osc_enabled : protocol !== 'wiz' || knowsBulbs();
         return `
             <h2 class="sr-only">Cue</h2>
             ${titleField('label', 'Name of this cue', cue.label || cue.description || '', Cues.autoName(cue))}
@@ -791,7 +848,98 @@ const Timeline = (() => {
         `;
     }
 
+    const knowsBulbs = () => (schedule?.protocols || []).includes('wiz');
+    const bulbName = (mac) => `Bulb ${mac.slice(-4).toUpperCase()}`;
+
+    /* The rows of the bulbs group: the bulbs the layer names, and every bulb found. */
+    function bulbsHtml(layer) {
+        const own = layer.bulbs || [];
+        const macs = [...new Set([...own, ...found.map((bulb) => bulb.mac)])].sort();
+        const off = writable() ? '' : 'disabled';
+        const rows = macs.map((mac) => {
+            const bulb = found.find((item) => item.mac === mac);
+            const lost = findState === 'done' && !bulb;
+            return `
+                <li>
+                    <label>
+                        <input type="checkbox" data-tl-bulb="${esc(mac)}" ${own.includes(mac) ? 'checked' : ''} ${off}>
+                        <span>${esc(bulbName(mac))}</span>
+                    </label>
+                    <span class="tl-bulb-facts adv">${esc([bulb?.host, bulb?.model].filter(Boolean).join('  ') || mac)}</span>
+                    ${lost ? '<span class="tl-bulb-lost">Not found</span>' : ''}
+                    <button class="btn" type="button" data-tl="blink" data-mac="${esc(mac)}" ${blinking.has(mac) || !knowsBulbs() ? 'disabled' : ''}>Blink</button>
+                </li>`;
+        }).join('');
+        let help = '';
+        if (findState === 'looking') help = 'Looking for bulbs…';
+        else if (findState === 'failed' && findMessage) help = findMessage;
+        else if (findState === 'failed' || (findState === 'done' && !found.length)) {
+            help = 'No bulb answered. Bulbs need to be switched on, on this network, with Allow all controls in the WiZ app\'s Security settings.';
+        } else if (!own.length) help = 'None ticked: every bulb kSync finds.';
+        return `
+            <div class="tl-bulbs-head">
+                <span class="tl-bulbs-title" id="tl-bulbs-title">Bulbs</span>
+                <button class="btn" type="button" data-tl="find-bulbs" ${findState === 'looking' || !knowsBulbs() ? 'disabled' : ''}>${findState === 'done' || findState === 'failed' ? 'Find again' : 'Find bulbs'}</button>
+            </div>
+            ${rows ? `<ul class="tl-bulb-list" role="group" aria-labelledby="tl-bulbs-title">${rows}</ul>` : ''}
+            ${help ? `<p class="tl-help" role="status">${esc(help)}</p>` : ''}`;
+    }
+
+    /* Only the group, so a find finishing never takes focus away from a field. */
+    function renderBulbs() {
+        const layer = layerNamed(selectedLayer);
+        const holder = find('[data-tl-bulbs]');
+        if (!layer || !holder || layer.protocol !== 'wiz') return;
+        const focused = document.activeElement?.closest?.('[data-tl-bulbs]');
+        const key = focused && (focused.dataset.tlBulb || focused.dataset.mac || focused.dataset.tl);
+        holder.innerHTML = bulbsHtml(layer);
+        if (key) holder.querySelector(`[data-tl-bulb="${CSS.escape(key)}"], [data-mac="${CSS.escape(key)}"], [data-tl="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+    }
+
+    async function findBulbs() {
+        if (findState === 'looking') return;
+        findState = 'looking';
+        renderBulbs();
+        try {
+            const reply = await postJson('/api/bulbs/find', { device_id: leaderId });
+            if (reply.status === 'error') throw new Error(reply.message || '');
+            found = Array.isArray(reply.bulbs) ? reply.bulbs : [];
+            findState = 'done';
+            findMessage = '';
+        } catch (error) {
+            findState = 'failed';
+            findMessage = error.message || '';
+        }
+        renderBulbs();
+    }
+
+    async function blinkBulb(mac) {
+        blinking.add(mac);
+        renderBulbs();
+        try {
+            await postJson('/api/bulbs/blink', { device_id: leaderId, mac });
+        } catch (error) {
+            toast(error.message, 'error');
+        } finally {
+            blinking.delete(mac);
+            renderBulbs();
+        }
+    }
+
+    function tickBulb(mac, ticked) {
+        const layer = layerNamed(selectedLayer);
+        if (!layer || !writable()) return;
+        const macs = [...new Set([...(layer.bulbs || []), ...found.map((bulb) => bulb.mac)])].sort();
+        const bulbs = macs.filter((other) => (other === mac ? ticked : (layer.bulbs || []).includes(other)));
+        const before = snapshot();
+        connectLayer(layer, { bulbs });
+        recordChange(before, `${layer.name}/bulbs`);
+        renderLine();
+        renderBulbs();
+    }
+
     const connectionFields = {
+        wiz: (layer) => `<div class="tl-field is-wide tl-bulbs" data-tl-bulbs>${bulbsHtml(layer)}</div>`,
         osc: (layer) => field('target', 'Send to', `${layer.host}:${layer.port}`),
         midi: (layer) => field('midi', 'MIDI channel', layer.channel, whole),
         dmx: (layer) => field('dmx', 'DMX channel', layer.channel, whole)
@@ -807,7 +955,7 @@ const Timeline = (() => {
             <fieldset class="tl-kinds">
                 <legend>What it sends</legend>
                 ${Object.entries(Cues.PROTOCOLS).map(([value, { name, help }]) => {
-                    const missing = value === 'dmx' && !knowsLayers;
+                    const missing = (value === 'dmx' && !knowsLayers) || (value === 'wiz' && !knowsBulbs());
                     return `
                         <label>
                             <input type="radio" name="tl-protocol" value="${value}" data-tl-field="protocol"
@@ -839,7 +987,9 @@ const Timeline = (() => {
         const layer = layerNamed(selectedLayer);
         if (cue) {
             find('[data-tl-field="label"]')?.setAttribute('placeholder', Cues.autoName(cue));
-            setText('[data-tl-help]', cue.protocol === 'dmx' ? '0 is off, 255 is full. For a lamp with colours, write one level per channel, like 255, 0, 0.'
+            setText('[data-tl-help]', cue.protocol === 'wiz' ? (!Cues.switches(cue) ? 'Off keeps the colour, so the next cue can fade up from it.'
+                    : Cues.lightOf(cue) === 'scene' ? 'A scene plays on the bulbs by itself until the next cue.' : '')
+                : cue.protocol === 'dmx' ? '0 is off, 255 is full. For a lamp with colours, write one level per channel, like 255, 0, 0.'
                 : cue.note >= 60 && cue.note <= 71 ? `Note ${cue.note} is output ${cue.note - 59} on the relay box.` : '');
             const time = find('[data-tl-field="time"]');
             if (time && document.activeElement !== time) time.value = formatMoment(cue.time);
@@ -1335,6 +1485,8 @@ const Timeline = (() => {
             undo,
             save,
             try: tryCue,
+            'find-bulbs': findBulbs,
+            blink: () => blinkBulb(button.dataset.mac),
             delete: () => deleteCue(),
             done: () => select(null),
             reload: () => { schedule = null; builtKey = ''; render(); },
@@ -1349,6 +1501,10 @@ const Timeline = (() => {
         else if (event.target.matches?.('input[data-tl-field]')) editField(event.target, false);
     });
     document.addEventListener('change', (event) => {
+        if (event.target.matches?.('[data-tl-bulb]')) {
+            tickBulb(event.target.dataset.tlBulb, event.target.checked);
+            return;
+        }
         if (event.target.matches?.('[data-tl-field]')) editField(event.target, true);
     });
 

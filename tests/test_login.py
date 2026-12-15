@@ -142,7 +142,7 @@ class TestWebServer(unittest.TestCase):
             ("POST", "/api/play"), ("POST", "/play"), ("POST", "/api/stop"), ("POST", "/stop"),
             ("POST", "/api/config/save"), ("POST", "/api/device/update"), ("POST", "/api/media/upload"),
             ("POST", "/api/media/convert-and-upload?target_device_id=a"), ("POST", "/api/schedule/save"),
-            ("POST", "/api/schedule/test"), ("POST", "/api/login/password"), ("POST", "/no/such/thing"),
+            ("POST", "/api/schedule/test"), ("POST", "/api/bulbs/find"), ("POST", "/api/bulbs/blink"), ("POST", "/api/login/password"), ("POST", "/no/such/thing"),
         ):
             with self.subTest(method=method, path=path):
                 response = self.ask(method, path, {} if method == "POST" else None)

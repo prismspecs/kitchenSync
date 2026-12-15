@@ -1428,7 +1428,7 @@ function renderCueOutputs(device) {
     if (!outputs) {
         rows = [['OSC and MIDI', 'Automatic once this screen is updated. Until then they are switched on under Advanced, Files.']];
     } else {
-        const { osc, midi, dmx } = outputs;
+        const { osc, midi, dmx, wiz } = outputs;
         let oscText = 'No cues yet.';
         if (!osc.available) oscText = 'Cannot be sent: the OSC software is missing on this device.';
         else if (osc.cues) oscText = `${count(osc.cues)}, sent over the network as the video plays.`;
@@ -1440,6 +1440,7 @@ function renderCueOutputs(device) {
         }
         rows = [['OSC', oscText], ['MIDI', midiText]];
         if (dmx) rows.push(['DMX', dmx.cues ? `${count(dmx.cues)}, sent to the Art-Net box on the network as the video plays.` : 'No cues yet.']);
+        if (wiz) rows.push(['Bulbs', wiz.cues ? `${count(wiz.cues)}, sent to the bulbs on the network as the video plays.` : 'No cues yet.']);
     }
     return `
         <dl>${rows.map(([name, text]) => `<dt>${esc(name)}</dt><dd>${esc(text)}</dd>`).join('')}</dl>

@@ -6,6 +6,7 @@ Coordinates playback, broadcasts time sync, and manages collaborators.
 
 import functools
 import json
+import re
 import sys
 import os
 import socket
@@ -31,7 +32,7 @@ from video.file_manager import VideoFileManager, is_film_name
 from networking.communication import SyncBroadcaster, CommandManager
 from networking.wifi_manager import WifiManager, start_leader_network_watchdog
 from networking.captive_portal import CaptivePortalServer, WifiProvisioner
-from core.schedule import Schedule, ScheduleError, validate_schedule, validate_schedule_cues
+from core.schedule import LAYER_PROTOCOLS, Schedule, ScheduleError, validate_schedule, validate_schedule_cues
 from core import SystemState, get_ntp_status
 from core.logger import log_info, log_error, log_warning, enable_system_logging
 from core.node_common import (
@@ -44,6 +45,7 @@ from ui.displays import DisplayReport
 from ui.interface import CommandInterface, StatusDisplay
 from ui.window_manager import hide_mouse_cursor
 from protocols.dmx_handler import DmxOutput, DmxScheduler
+from protocols.wiz_handler import WizOutput, WizScheduler, short_name
 from protocols.midi_handler import MidiManager, MidiScheduler, find_serial_port, is_midi_cue
 from protocols.osc_handler import OSC_AVAILABLE, OscHandler, OscScheduler
 
@@ -119,7 +121,7 @@ class LeaderPi:
         self.command_manager = CommandManager()
 
         # Cue outputs have no on/off settings: what the schedule contains
-        # decides. OSC and DMX go over the network and need no hardware here;
+        # decides. OSC, DMX and bulbs go over the network and need no hardware here;
         # MIDI opens at Play (_prepare_midi).
         self.midi_manager = None
         self.midi_scheduler = None
@@ -127,6 +129,10 @@ class LeaderPi:
         self.osc_scheduler = OscScheduler(self.osc_handler)
         self.dmx_output = DmxOutput()
         self.dmx_scheduler = DmxScheduler(self.dmx_output)
+        self.wiz_output = WizOutput()
+        self.wiz_scheduler = WizScheduler(self.wiz_output)
+        # Look for the bulbs now, so that a cue at 0:00 finds them known.
+        self.wiz_output.prepare(self.schedule.active_cues())
 
         self._load_video()
 
@@ -148,6 +154,8 @@ class LeaderPi:
         self.command_manager.register_handler("schedule_request", lambda msg, addr: self._handle_schedule_request(msg, addr))
         self.command_manager.register_handler("schedule_update", lambda msg, addr: self._handle_schedule_update(msg, addr))
         self.command_manager.register_handler("schedule_test", lambda msg, addr: self._handle_schedule_test(msg, addr))
+        self.command_manager.register_handler("find_bulbs", lambda msg, addr: self._handle_find_bulbs(msg, addr))
+        self.command_manager.register_handler("blink_bulb", lambda msg, addr: self._handle_blink_bulb(msg, addr))
 
         self.command_manager.start_listening()
         self.command_manager.start_latency_probing()
@@ -352,6 +360,7 @@ class LeaderPi:
                 "cues": sum(is_midi_cue(cue) for cue in cues),
             },
             "dmx": {"cues": sum(cue.get("protocol") == "dmx" for cue in cues)},
+            "wiz": {"cues": sum(cue.get("protocol") == "wiz" for cue in cues)},
         }
 
     @transport_action
@@ -381,6 +390,8 @@ class LeaderPi:
         self.osc_scheduler.load_schedule(cues)
         self.dmx_output.forget_others(cues)
         self.dmx_scheduler.load_schedule(cues)
+        self.wiz_output.prepare(cues)
+        self.wiz_scheduler.load_schedule(cues)
 
         # Start video playback
         if self.video_path:
@@ -431,6 +442,7 @@ class LeaderPi:
             self.midi_scheduler.start_playback(video_duration)
         self.osc_scheduler.start_playback(video_duration)
         self.dmx_scheduler.start_playback(video_duration)
+        self.wiz_scheduler.start_playback(video_duration)
 
         # Background loops belong to this session: without the second check, a
         # quick Stop then Play would leave the previous ones running as well.
@@ -491,6 +503,7 @@ class LeaderPi:
                         self.midi_scheduler.process_cues(current_time)
                     self.osc_scheduler.process_cues(current_time)
                     self.dmx_scheduler.process_cues(current_time)
+                    self.wiz_scheduler.process_cues(current_time)
                 time.sleep(0.02)
 
         if cues:
@@ -511,6 +524,7 @@ class LeaderPi:
             self.midi_scheduler.stop_playback()
         self.osc_scheduler.stop_playback()
         self.dmx_scheduler.stop_playback()
+        self.wiz_scheduler.stop_playback()
         self.system_state.stop_session()
         self.command_manager.send_command({"type": "stop", "leader_id": self.config.device_id})
         log_info("System stopped", component="leader")
@@ -527,6 +541,7 @@ class LeaderPi:
                 self.midi_scheduler.reset(seconds)
             self.osc_scheduler.reset(seconds)
             self.dmx_scheduler.reset(seconds)
+            self.wiz_scheduler.reset(seconds)
         except Exception as e:
             log_error(f"An error occurred during seek: {e}", component="leader")
 
@@ -541,6 +556,7 @@ class LeaderPi:
         if self.midi_manager:
             self.midi_manager.cleanup()
         self.dmx_output.close()
+        self.wiz_output.close()
         log_info("Cleanup completed", component="leader")
 
     def set_sync_param(self, param: str, value: Any) -> None:
@@ -698,6 +714,7 @@ class LeaderPi:
             "osc_enabled": OSC_AVAILABLE,
             "editable": not bool(self.schedule.usb_schedule_path),
             "message": message,
+            "protocols": list(LAYER_PROTOCOLS),
         }
         if cues is not None:
             response["cues"] = cues
@@ -751,6 +768,7 @@ class LeaderPi:
                     handle.write("\n")
                 os.replace(temporary, target)
                 self.schedule.layers, self.schedule.cues = layers, cues
+                self.wiz_output.prepare(self.schedule.active_cues())
                 log_info(f"Schedule updated with {len(cues)} cues; it will apply on next playback", component="leader")
                 self._send_schedule_response(
                     "schedule_update_result", addr[0], status="ok", cues=cues,
@@ -772,17 +790,20 @@ class LeaderPi:
 
         def try_cue():
             try:
-                self._try_cue(validate_schedule_cues([msg.get("cue")])[0])
-                self._send_schedule_response("schedule_test_result", addr[0], status="ok")
+                said = self._try_cue(validate_schedule_cues([msg.get("cue")])[0])
+                self._send_schedule_response("schedule_test_result", addr[0], status="ok", message=said or "")
             except ScheduleError as exc:
                 self._send_schedule_response("schedule_test_result", addr[0], status="error", message=str(exc))
 
         # Opening a MIDI box takes two seconds, and other commands should not wait.
         threading.Thread(target=try_cue, daemon=True).start()
 
-    def _try_cue(self, cue: dict) -> None:
-        """Raises ScheduleError, in words for the web page, if it was not sent."""
+    def _try_cue(self, cue: dict) -> str:
+        """Raises ScheduleError, in words for the web page, if it was not sent.
+        Returns what to tell the page when it went well, if that is more than "Sent"."""
         protocol = cue.get("protocol")
+        if protocol == "wiz":
+            return self._try_bulbs(cue)
         if protocol == "osc":
             if not self.osc_handler.send_cue(cue):
                 raise ScheduleError(f"{cue['host']} cannot be reached")
@@ -798,6 +819,53 @@ class LeaderPi:
                 if not self.midi_manager:
                     self._prepare_midi([cue])
                 self.midi_manager.send_cue_message(cue)
+        return ""
+
+    def _try_bulbs(self, cue: dict) -> str:
+        answered, silent, refused = self.wiz_output.try_cue(cue)
+        if refused:
+            raise ScheduleError("The bulbs refuse commands. In the WiZ app, open Settings, Security, and choose Allow all controls.")
+        if not answered:
+            if len(silent) == 1:  # one bulb: say which
+                raise ScheduleError(self._did_not_answer(silent))
+            raise ScheduleError("No bulb answered. Check that the bulbs are switched on and on the same network as this screen.")
+        if silent:
+            raise ScheduleError(self._did_not_answer(silent))
+        if len(answered) == 1:
+            return "The bulb answered."
+        return "Both bulbs answered." if len(answered) == 2 else f"All {len(answered)} bulbs answered."
+
+    @staticmethod
+    def _did_not_answer(macs: list) -> str:
+        names = [short_name(mac).removeprefix("Bulb ") for mac in macs]
+        if len(names) == 1:
+            return f"Bulb {names[0]} did not answer. Check that it is switched on."
+        return f"Bulbs {', '.join(names[:-1])} and {names[-1]} did not answer. Check that they are switched on."
+
+    def _handle_find_bulbs(self, msg: dict, addr: tuple) -> None:
+        """Look for the WiZ bulbs on the network, for the Bulbs layer's list."""
+        if not self._message_targets_this_device(msg) or self._is_repeat(msg):
+            return
+
+        def find():
+            bulbs = self.wiz_output.find()
+            self._send_unicast({"type": "bulbs_found", "device_id": self.config.device_id, "status": "ok", "bulbs": bulbs}, addr[0])
+
+        threading.Thread(target=find, daemon=True).start()
+
+    def _handle_blink_bulb(self, msg: dict, addr: tuple) -> None:
+        """Blink one bulb, so that a person sees which one it is."""
+        if not self._message_targets_this_device(msg) or self._is_repeat(msg):
+            return
+        mac = str(msg.get("mac", "")).lower().replace(":", "").replace("-", "")
+
+        def blink():
+            answer = {"type": "bulb_blinked", "device_id": self.config.device_id, "status": "ok"}
+            if not re.fullmatch(r"[0-9a-f]{12}", mac) or not self.wiz_output.blink(mac):
+                answer.update(status="error", message=self._did_not_answer([mac]) if len(mac) == 12 else "That is not a bulb address.")
+            self._send_unicast(answer, addr[0])
+
+        threading.Thread(target=blink, daemon=True).start()
 
     def _is_repeat(self, msg: dict) -> bool:
         """Commands arrive twice, directly and by broadcast. That is harmless

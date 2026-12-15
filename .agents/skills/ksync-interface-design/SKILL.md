@@ -76,7 +76,8 @@ References they chose, and what they liked in each:
 | 2026-12-14 | Displays with videos of different length start over together, when the main video ends. A shorter one is black until then, a longer one is cut. Each on its own is a choice, "actually pretty cool" | Owner; Agent chose cutting the longer one |
 | 2026-12-14 | "Main video" names the one with the sound and the timeline. "Sound and timeline" was not understood | Owner |
 | 2026-12-14 | Layers. Adding one must be "very simple" and it must be clear that it can control anything, so the empty editor names examples and "Add a layer" is the only big button there | Owner |
-| 2026-12-14 | "What it sends" has three entries, OSC, MIDI and DMX, each with one sentence. It belongs to the layer with the address; a cue has only a moment and a command. MIDI's three commands are a field of the cue | Owner asked to split; Agent put the first part on the layer |
+| 2026-12-14 | "What it sends" has four entries, OSC, MIDI, DMX and Bulbs, each with one sentence. It belongs to the layer with the address; a cue has only a moment and a command. MIDI's three commands are a field of the cue. Bulbs (WiZ smart bulbs on the WiFi) was added 2026-12-15: "it should be a new type, alongside midi and osc ... it should allow for different colors, brightness, all that" | Owner asked to split, and for bulbs; Agent put the first part on the layer and named Bulbs |
+| 2026-12-15 | A Bulbs cue says Colour, White (in words: Warm, Daylight, ...), Scene (WiZ's own 32) or Off, then brightness and fade. Off is brightness 0 and keeps the colour, so "on again" comes back in it. A layer ticks its bulbs from a list the leader finds on the network, each with Blink to tell them apart; none ticked is every bulb. Bulbs are named after the end of their hardware address ("Bulb D128"), because their names in the WiZ app are not on the network | Agent |
 | 2026-12-14 | A cue without a name is called after its layer ("Motor on"), shown as the placeholder of the name field. A new cue proposes the opposite of the one before it | Agent |
 | 2026-12-14 | The page loads again by itself after an update. The owner needed a hard refresh to see a new version | Agent |
 | 2026-12-14 | Light and dark both exist, following the system until the visitor picks one | Agent; owner unsure it matters |
@@ -155,7 +156,7 @@ should disappear in Simple with the class `adv`; there is no other mechanism.
 | Videos panel | thumbnail, title, length, Choose, add a video | file name, size, codec, resolution, location, Load again |
 | Playback bar | Play all, Stop all, time, line, length, Edit timeline | nothing |
 | Password | all of it | nothing |
-| Timeline editor | everything, layers included | each cue's message under its name, DMX universe, snap step, drift lane, screen details |
+| Timeline editor | everything, layers included | each cue's message under its name, DMX universe, each bulb's address and model, snap step, drift lane, screen details |
 | Settings page | Settings tab (screen, sound, cue outputs, venue WiFi) and Videos tab | Advanced tab, Logs tab, role and address, live numbers, refresh buttons, reset |
 
 `SETTINGS_TABS` in `app.js` is the one place that says which setting sits where, and
@@ -228,6 +229,11 @@ It is wording for visitors, NOT a sync-quality claim; those come from instrument
   light really came on. The relay box also switches itself off after 5 s
   (`docs/MIDI_CONTROL.md`), which a longer bar does not show.
 - DMX boxes never answer. "Sent" means it left this network card.
+- Bulbs do answer, so "Try it now" names the bulbs that did not. An answer means the
+  bulb took the command, not that the light has changed. An idle bulb answers about
+  0.1 s late (its WiFi dozes), so bulb cues land up to a few frames after the video.
+- Bulbs need "Allow all controls" in the WiZ app (Settings, Security). Then any
+  device on that WiFi can switch them. `docs/SMART_LIGHTS.md`.
 - A leader from before layers keeps only the cues: no mute, no DMX, no empty layers. It
   sends no `layers` key, which is how the page knows.
 

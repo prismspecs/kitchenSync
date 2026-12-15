@@ -321,6 +321,127 @@ input.tl-title:focus {
     gap: 8px;
 }
 
+/* The colour of a Bulbs cue: the swatch fills the box like a field. */
+.tl-field input[type="color"] {
+    padding: 5px;
+    cursor: pointer;
+}
+
+.tl-field input[type="color"]::-webkit-color-swatch-wrapper {
+    padding: 0;
+}
+
+.tl-field input[type="color"]::-webkit-color-swatch {
+    border: 0;
+    border-radius: calc(var(--radius-sm) - 2px);
+}
+
+.tl-field input[type="color"]::-moz-color-swatch {
+    border: 0;
+    border-radius: calc(var(--radius-sm) - 2px);
+}
+
+.tl-field input[type="color"]:disabled {
+    cursor: default;
+}
+
+/* The bulbs of a layer: plain rows, and a list that scrolls inside itself
+   so the form stays about as tall as the picture. */
+.tl-bulbs-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 2px;
+}
+
+.tl-bulbs-head .btn {
+    height: 30px;
+    padding: 0 12px;
+    font-size: 14px;
+}
+
+.tl-bulbs-title {
+    display: block;
+    font-size: 14px;
+    color: var(--muted);
+}
+
+.tl-bulb-list {
+    max-height: 120px;
+    margin: 0;
+    padding: 0;
+    overflow-y: auto;
+    list-style: none;
+}
+
+.tl-bulb-list li {
+    display: flex;
+    align-items: center;
+    gap: 4px 12px;
+    min-height: 32px;
+    font-size: 15px;
+}
+
+.tl-bulb-list label {
+    display: flex;
+    white-space: nowrap;
+    flex: 1 0 auto;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    min-height: 32px;
+    cursor: pointer;
+}
+
+.tl-field.tl-bulbs input {
+    appearance: none;
+    flex: none;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    margin: 0;
+    border: 2px solid var(--line-strong);
+    border-radius: 4px;
+    background: var(--bg);
+    cursor: inherit;
+}
+
+.tl-field.tl-bulbs input:checked {
+    border-color: var(--accent);
+    background: var(--accent);
+}
+
+.tl-field.tl-bulbs input:focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 3px;
+}
+
+.tl-bulb-facts {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--muted);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.tl-bulb-lost {
+    flex: none;
+    white-space: nowrap;
+    font-size: 14px;
+    color: var(--muted);
+}
+
+.tl-bulb-list .btn {
+    flex: none;
+    height: 30px;
+    padding: 0 12px;
+    font-size: 14px;
+}
+
 /* What a layer sends: the same stops as on the line. */
 .tl-kinds {
     margin: 16px 0 0;

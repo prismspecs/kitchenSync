@@ -1625,6 +1625,23 @@ class RemoteHandler(BaseHTTPRequestHandler):
             self._answer_from_leader(ask_leader(device_id, command, "schedule_test_result", 4.0))
             return
 
+        if action in ("api/bulbs/find", "api/bulbs/blink"):
+            device_id = payload.get("device_id") or _find_real_leader()
+            if not device_id or device_id == LOCAL_LEADER_ID:
+                self._send_json({"status": "error", "message": "A remote leader is required to find bulbs"}, status=400)
+                return
+            if action == "api/bulbs/find":
+                command, answer, seconds = {"type": "find_bulbs"}, "bulbs_found", 4.0
+            else:
+                mac = str(payload.get("mac", "")).lower().replace(":", "").replace("-", "")
+                if not re.fullmatch(r"[0-9a-f]{12}", mac):
+                    self._send_json({"status": "error", "message": "A bulb is named by 12 hexadecimal characters"}, status=400)
+                    return
+                command, answer, seconds = {"type": "blink_bulb", "mac": mac}, "bulb_blinked", 5.0
+            command["request_id"] = uuid.uuid4().hex
+            self._answer_from_leader(ask_leader(device_id, command, answer, seconds))
+            return
+
         if action == "api/media/sync":
             device_id = payload.get("device_id")
             filename = payload.get("filename")
@@ -1960,6 +1977,8 @@ def start_remote():
 
     command_manager.register_handler("schedule_state", pass_on_answer)
     command_manager.register_handler("schedule_test_result", pass_on_answer)
+    command_manager.register_handler("bulbs_found", pass_on_answer)
+    command_manager.register_handler("bulb_blinked", pass_on_answer)
     command_manager.register_handler("download_progress", lambda msg, addr: _handle_download_progress(msg))
 
     sync_broadcaster.setup_socket()

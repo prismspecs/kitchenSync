@@ -36,6 +36,9 @@ cleanup execution follows `docs/CLEANUP_REPORT.md`.
   - [ ] Several displays: 2×1080p works, mirrored or with a video each (2026-12-14). Untested: 3×1080p, 4K, displays of different resolutions, and a Pi with two.
 - [ ] Screens on OTHER computers with a shorter video still repeat it until the main video starts over. On one computer they go black (`display_loop`). Needs a second computer to test.
 - [ ] Network names (hostnames, `ksync-pc1`) don't follow the `ks-` screen names. setup.sh could set one from the same rule; the web UI can't (needs root).
+- [ ] Bulbs (WiZ smart bulbs) layer, built 2026-12-15 and tried from a computer on two
+      bulbs. Still to do: a show on a Pi leader with real bulbs, and a leader running
+      its own kSync hotspot (the bulbs would have to join it). `docs/SMART_LIGHTS.md`.
 - [ ] DMX: try with a real Art-Net box and lamp. USB DMX sticks are not supported, and `find_serial_port` would take one for the MIDI box.
 - [ ] MIDI: only the Arduino box is supported, and it ignores control changes. A normal USB MIDI interface would need `python-rtmidi` and a choice of port.
   - [ ] PCs have no device tree, so `pi_model` is empty. The web UI shows no model, and auto-transcode falls back to HEVC, which is fine on AMD. The proper fix is ROADMAP A0 (`platform` + `decode_profile`).

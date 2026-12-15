@@ -26,12 +26,70 @@ const Cues = (() => {
             help: 'Straight to lamps, dimmers and fog machines, through an Art-Net box on the network.',
         },
     };
+    PROTOCOLS.wiz = {
+        name: 'Bulbs',
+        connection: { bulbs: [] },
+        help: 'WiZ smart bulbs on the WiFi, any colour or white.',
+    };
     const MIDI_COMMANDS = { note_on: 'Note on', note_off: 'Note off', control_change: 'Control change' };
 
-    const protocolOf = (cue) => (['osc', 'dmx'].includes(cue.protocol) ? cue.protocol : 'midi');
+    const protocolOf = (cue) => (['osc', 'dmx', 'wiz'].includes(cue.protocol) ? cue.protocol : 'midi');
 
     /* The oldest MIDI cues say only how hard: 0 is off. */
     const midiCommand = (cue) => cue.type || (Number(cue.velocity) > 0 ? 'note_on' : 'note_off');
+
+    /* The 32 WiZ scenes, numbered from 1. */
+    const SCENES = [
+        'Ocean', 'Romance', 'Sunset', 'Party', 'Fireplace', 'Cozy', 'Forest', 'Pastel colours', 'Wake up', 'Bedtime',
+        'Warm white', 'Daylight', 'Cool white', 'Night light', 'Focus', 'Relax', 'True colours', 'TV time', 'Plant growth',
+        'Spring', 'Summer', 'Fall', 'Deep dive', 'Jungle', 'Mojito', 'Club', 'Christmas', 'Halloween', 'Candlelight',
+        'Golden white', 'Pulse', 'Steampunk',
+    ];
+    const WHITES = [[2200, 'Candle'], [2700, 'Warm'], [3500, 'Soft'], [4000, 'Neutral'], [5000, 'Daylight'], [6500, 'Cool']];
+    const WHITE_WORDS = { 2200: 'candle', 2700: 'warm white', 3500: 'soft white', 4000: 'neutral white', 5000: 'daylight', 6500: 'cool white' };
+
+    const brightnessOf = (cue) => (cue.brightness ?? 100);
+
+    /* Which look a bulbs cue has: color, white or scene. */
+    const lightOf = (cue) => (cue.color !== undefined ? 'color' : cue.white !== undefined ? 'white' : cue.scene !== undefined ? 'scene' : 'color');
+
+    /* The word for a colour, from its hue. */
+    function colourWord(hex) {
+        const match = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(hex || ''));
+        if (!match) return 'colour';
+        const [r, g, b] = match.slice(1).map((part) => parseInt(part, 16) / 255);
+        const max = Math.max(r, g, b);
+        const min = Math.min(r, g, b);
+        const delta = max - min;
+        const saturation = max === 0 ? 0 : delta / max;
+        if (saturation < 0.15 || (min > 0.8 && saturation < 0.3)) return max < 0.2 ? 'grey' : 'white';
+        let hue;
+        if (max === r) hue = ((g - b) / delta + 6) % 6;
+        else if (max === g) hue = (b - r) / delta + 2;
+        else hue = (r - g) / delta + 4;
+        hue *= 60;
+        if (hue < 15 || hue >= 345) return min > 0.45 && saturation < 0.6 ? 'pink' : 'red';
+        if (hue < 45) return 'orange';
+        if (hue < 70) return 'yellow';
+        if (hue < 165) return 'green';
+        if (hue < 200) return 'cyan';
+        if (hue < 255) return 'blue';
+        if (hue < 295) return 'purple';
+        return 'pink';
+    }
+
+    function nearestWhite(kelvin) {
+        return WHITES.reduce((best, entry) => (Math.abs(entry[0] - kelvin) < Math.abs(best[0] - kelvin) ? entry : best))[0];
+    }
+
+    function lightWords(cue) {
+        if (brightnessOf(cue) === 0 || String(cue.color || '').toLowerCase() === '#000000') return 'off';
+        switch (lightOf(cue)) {
+            case 'white': return WHITE_WORDS[nearestWhite(Number(cue.white))];
+            case 'scene': return (SCENES[cue.scene - 1] || `scene ${cue.scene}`).toLowerCase();
+            default: return colourWord(cue.color);
+        }
+    }
 
     /* ---------- In words ---------- */
 
@@ -55,6 +113,12 @@ const Cues = (() => {
         switch (protocolOf(cue)) {
             case 'osc': return `${cue.address || ''} ${formatValues(cue.args)}`.trim();
             case 'dmx': return `Channel ${cue.channel} to ${(cue.values || []).join(', ')}${cue.fade ? ` in ${cue.fade} s` : ''}`;
+            case 'wiz': {
+                const fade = cue.fade ? ` in ${cue.fade} s` : '';
+                if (!switches(cue)) return `Off${fade}`;
+                const look = { color: () => String(cue.color).toLowerCase(), white: () => `${cue.white} K`, scene: () => SCENES[cue.scene - 1] || `Scene ${cue.scene}` }[lightOf(cue)]();
+                return `${look} at ${brightnessOf(cue)}%${fade}`;
+            }
             default:
         }
         switch (midiCommand(cue)) {
@@ -68,6 +132,7 @@ const Cues = (() => {
     /* true: switches something on. false: off. null: neither, a plain event. */
     function switches(cue) {
         const protocol = protocolOf(cue);
+        if (protocol === 'wiz') return brightnessOf(cue) > 0 && String(cue.color || '').toLowerCase() !== '#000000';
         if (protocol === 'dmx') return (cue.values || []).some((value) => value > 0);
         if (protocol === 'midi' && midiCommand(cue) === 'note_off') return false;
         if (protocol === 'midi' && midiCommand(cue) === 'note_on') return Number(cue.velocity ?? 127) > 0;
@@ -85,7 +150,7 @@ const Cues = (() => {
         }
     }
 
-    const autoName = (cue) => (isPlainSwitch(cue) ? `${cue.lane} ${switches(cue) ? 'on' : 'off'}` : message(cue) || 'Cue');
+    const autoName = (cue) => (protocolOf(cue) === 'wiz' ? `${cue.lane} ${lightWords(cue)}` : isPlainSwitch(cue) ? `${cue.lane} ${switches(cue) ? 'on' : 'off'}` : message(cue) || 'Cue');
     const name = (cue) => cue.label || cue.description || autoName(cue);
 
     /* What is being switched: two cues with the same target belong to one bar. */
@@ -93,6 +158,7 @@ const Cues = (() => {
         switch (protocolOf(cue)) {
             case 'osc': return `${cue.host}:${cue.port}${cue.address}`;
             case 'dmx': return `${cue.host}/${cue.universe}/${cue.channel}`;
+            case 'wiz': return (cue.bulbs || []).join(',');
             default: return `${cue.channel ?? 1}/${midiCommand(cue) === 'control_change' ? `c${cue.control}` : `n${cue.note}`}`;
         }
     }
@@ -102,7 +168,10 @@ const Cues = (() => {
     /* The part of a cue or a layer that says where the messages go. */
     function connectionOf(item, protocol) {
         const standard = PROTOCOLS[protocol].connection;
-        return Object.fromEntries(Object.keys(standard).map((key) => [key, item[key] ?? standard[key]]));
+        return Object.fromEntries(Object.keys(standard).map((key) => {
+            const value = item[key] ?? standard[key];
+            return [key, Array.isArray(value) ? [...value] : value];
+        }));
     }
 
     const connect = (layer, cue) => Object.assign(cue, connectionOf(layer, layer.protocol));
@@ -113,6 +182,7 @@ const Cues = (() => {
     /* A name for a cue that nobody has put on a layer: /lights/scene is Lights. */
     function guessLayer(cue) {
         const protocol = protocolOf(cue);
+        if (protocol === 'wiz') return 'Bulbs';
         if (protocol === 'dmx') return `Channel ${cue.channel}`;
         if (protocol === 'osc') {
             const first = String(cue.address || '').split('/').find(Boolean) || 'Messages';
@@ -166,6 +236,7 @@ const Cues = (() => {
             osc: () => ({ protocol: 'osc', address: `/${slug || 'cue'}`, args: [on ? 1 : 0] }),
             midi: () => midi(on ? 'note_on' : 'note_off'),
             dmx: () => ({ protocol: 'dmx', values: [on ? 255 : 0], fade: 0 }),
+            wiz: () => ({ protocol: 'wiz', white: 2700, brightness: on ? 100 : 0, fade: 0 }),
         }[layer.protocol]());
     }
 
@@ -187,6 +258,7 @@ const Cues = (() => {
         const copy = copyOf(cue);
         if (copy.protocol === 'osc') copy.args = [typeof copy.args[0] === 'boolean' ? !on : Number(!on)];
         else if (copy.protocol === 'dmx') copy.values = copy.values.map(() => (on ? 0 : 255));
+        else if (copy.protocol === 'wiz') copy.brightness = on ? 0 : 100;
         else Object.assign(copy, midi(on ? 'note_off' : 'note_on', cue.note));
         return copy;
     }
@@ -198,7 +270,7 @@ const Cues = (() => {
         const own = cues.filter((cue) => cue.lane === layer.name);
         const example = own.findLast((cue) => switches(cue) === on);
         if (example) return copyOf(example);
-        const other = own.findLast((cue) => switches(cue) === !on && (isPlainSwitch(cue) || protocolOf(cue) === 'dmx'));
+        const other = own.findLast((cue) => switches(cue) === !on && (isPlainSwitch(cue) || ['dmx', 'wiz'].includes(protocolOf(cue))));
         return other ? opposite(other) : command(layer, on);
     }
 
@@ -210,13 +282,13 @@ const Cues = (() => {
         // Nothing is on yet, so there is nothing to switch off.
         if (!before) return copyOf(own.find((cue) => switches(cue)) || own[0]);
         const on = switches(before);
-        if (on === null || (!isPlainSwitch(before) && protocolOf(before) !== 'dmx')) return copyOf(before);
+        if (on === null || (!isPlainSwitch(before) && !['dmx', 'wiz'].includes(protocolOf(before)))) return copyOf(before);
         const example = own.findLast((cue) => switches(cue) === !on && target(cue) === target(before));
         return example ? copyOf(example) : opposite(before);
     }
 
     return {
-        PROTOCOLS, MIDI_COMMANDS, autoName, command, connect, connectionOf, formatValues, freeName, message, midi,
+        PROTOCOLS, MIDI_COMMANDS, SCENES, WHITES, lightOf, autoName, command, connect, connectionOf, formatValues, freeName, message, midi,
         midiCommand, name, newConnection, nextCommand, protocolOf, readValue, sortIntoLayers, switchCommand, switches, target,
     };
 })();

@@ -206,6 +206,58 @@ class TestSchedule(unittest.TestCase):
         self.try_cue(self.CUE, port="/dev/ttyACM0", midi_manager=box)
         box.send_cue_message.assert_called_once_with(self.CUE)
 
+    def try_bulbs(self, answer):
+        node = make_leader()
+        node.wiz_output = SimpleNamespace(try_cue=lambda cue: answer)
+        return node._try_cue({"protocol": "wiz", "bulbs": []})
+
+    def test_trying_a_bulbs_cue_says_how_many_answered(self):
+        self.assertEqual(self.try_bulbs((["d8a01100d128"], [], False)), "The bulb answered.")
+        self.assertEqual(self.try_bulbs((["a" * 12, "b" * 12], [], False)), "Both bulbs answered.")
+        self.assertEqual(self.try_bulbs((["a" * 12] * 5, [], False)), "All 5 bulbs answered.")
+
+    def test_trying_a_bulbs_cue_says_what_is_wrong(self):
+        for answer, words in (
+            (([], [], False), "No bulb answered. Check that the bulbs are switched on and on the same network as this screen."),
+            ((["d8a01100d128"], [], True), "The bulbs refuse commands. In the WiZ app, open Settings, Security, and choose Allow all controls."),
+            (([], ["d8a01100d128"], False), "Bulb D128 did not answer. Check that it is switched on."),
+            ((["a" * 12], ["d8a01100d128", "d8a01100fc98"], False), "Bulbs D128 and FC98 did not answer. Check that they are switched on."),
+            ((["a" * 12], ["d8a01100d128", "d8a01100fc98", "d8a011008a1b"], False), "Bulbs D128, FC98 and 8A1B did not answer. Check that they are switched on."),
+        ):
+            with self.subTest(answer), self.assertRaises(leader.ScheduleError) as caught:
+                self.try_bulbs(answer)
+            self.assertEqual(str(caught.exception), words)
+
+    def test_the_page_gets_the_bulbs_message_and_the_list_of_layer_kinds(self):
+        node = make_leader()
+        node._try_cue = lambda cue: "The bulb answered."
+        node._send_schedule_response = MagicMock()
+        with patch.object(leader.threading, "Thread", InlineThread):
+            node._handle_schedule_test({"cue": {"time": 1, "protocol": "wiz", "color": "#ff0000"}}, ANY_ADDRESS)
+        node._send_schedule_response.assert_called_once_with("schedule_test_result", ANY_ADDRESS[0], status="ok", message="The bulb answered.")
+        node = make_leader()
+        node._send_unicast = MagicMock()
+        node.schedule = SimpleNamespace(usb_schedule_path=None, layers=[])
+        node._send_schedule_response("schedule_state", "10.0.0.2", status="ok")
+        self.assertEqual(node._send_unicast.call_args[0][0]["protocols"], ["osc", "midi", "dmx", "wiz"])
+
+    def test_finding_and_blinking_bulbs_are_answered_to_the_asker(self):
+        node = make_leader()
+        node._recent_requests = leader.deque(maxlen=32)
+        node._send_unicast = MagicMock()
+        node.wiz_output = SimpleNamespace(find=lambda: [{"mac": "d8a01100d128"}], blink=lambda mac: mac == "d8a01100d128")
+        with patch.object(leader.threading, "Thread", InlineThread):
+            node._handle_find_bulbs({"request_id": "a"}, ANY_ADDRESS)
+            node._handle_find_bulbs({"request_id": "a"}, ANY_ADDRESS)  # the broadcast copy
+            node._handle_find_bulbs({"request_id": "b", "target_device_id": "someone-else"}, ANY_ADDRESS)
+            node._handle_blink_bulb({"request_id": "c", "mac": "D8:A0:11:00:D1:28"}, ANY_ADDRESS)
+            node._handle_blink_bulb({"request_id": "d", "mac": "d8a01100fc98"}, ANY_ADDRESS)
+        answers = [call[0][0] for call in node._send_unicast.call_args_list]
+        self.assertEqual([answer["type"] for answer in answers], ["bulbs_found", "bulb_blinked", "bulb_blinked"])
+        self.assertEqual(answers[0]["bulbs"], [{"mac": "d8a01100d128"}])
+        self.assertEqual(answers[1]["status"], "ok")
+        self.assertEqual((answers[2]["status"], answers[2]["message"]), ("error", "Bulb FC98 did not answer. Check that it is switched on."))
+
 
 class TestRepeatedRequests(unittest.TestCase):
     """The controller sends every command directly and by broadcast, so each

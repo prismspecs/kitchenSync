@@ -4,6 +4,8 @@
 import json
 import socket
 import sys
+import threading
+import time
 import tempfile
 import unittest
 from pathlib import Path
@@ -19,6 +21,7 @@ from protocols.cue_scheduler import CueScheduler
 from protocols.midi_handler import MidiScheduler
 from protocols.dmx_handler import DmxOutput, Universe, art_dmx
 from protocols.osc_handler import OscScheduler
+from protocols.wiz_handler import WizOutput, WizScheduler, blend, kelvin_to_rgb, params_for
 
 
 class RecordingOsc:
@@ -148,6 +151,240 @@ class TestDmxOutput(unittest.TestCase):
             self.assertEqual(len(output._universes), 1)
             output.forget_others([])
             self.assertEqual(len(output._universes), 0)
+
+
+class TestWizCues(unittest.TestCase):
+    def check(self, **keys):
+        return validate_schedule_cues([{"time": 1, "protocol": "wiz", "color": "#FF3300", **keys}])[0]
+
+    def test_each_kind_of_look_is_accepted_and_the_rest_filled_in(self):
+        cue = self.check()
+        self.assertEqual((cue["color"], cue["bulbs"], cue["brightness"], cue["fade"]), ("#ff3300", [], 100, 0))
+        for look in ({"white": 2200}, {"white": 6500}, {"scene": 1}, {"scene": 32}, {"color": "#000000"}):
+            with self.subTest(look):
+                keys = {"color": None, **look}
+                keys = {key: value for key, value in keys.items() if value is not None}
+                cue = validate_schedule_cues([{"time": 1, "protocol": "wiz", **keys}])[0]
+                self.assertEqual((cue["brightness"], cue["fade"]), (100, 0))
+        self.assertEqual(self.check(brightness=0, fade=3600, bulbs=[])["brightness"], 0)
+
+    def test_mac_addresses_are_written_the_same_way(self):
+        cue = self.check(bulbs=["D8:A0:11:00:D1:28", "d8-a0-11-00-fc-98"])
+        self.assertEqual(cue["bulbs"], ["d8a01100d128", "d8a01100fc98"])
+
+    def test_impossible_cues_are_refused_in_a_sentence(self):
+        for wrong in (
+            {"color": "red"}, {"color": "#ff33"}, {"color": 5}, {"white": 2199}, {"white": 6501}, {"white": 2700.5},
+            {"white": True}, {"scene": 0}, {"scene": 33}, {"scene": "5"}, {"brightness": -1}, {"brightness": 101},
+            {"brightness": 50.5}, {"brightness": True}, {"fade": -1}, {"fade": 3601}, {"fade": "2"},
+            {"bulbs": "d8a01100d128"}, {"bulbs": ["d8a01100d12"]}, {"bulbs": [5]}, {"bulbs": ["zz a01100d128"]},
+            {"bulbs": ["d8a01100d128", "D8:A0:11:00:D1:28"]}, {"bulbs": ["%012x" % number for number in range(33)]},
+            {"white": 2700}, {"scene": 5},  # two looks
+        ):
+            with self.subTest(wrong), self.assertRaisesRegex(ScheduleError, "^Bulbs cue 1 "):
+                self.check(**wrong)
+        with self.assertRaisesRegex(ScheduleError, "Bulbs cue 3 needs a colour, a white or a scene"):
+            validate_schedule_cues([{"time": 0, "protocol": "osc", "address": "/a"}] * 2 + [{"time": 1, "protocol": "wiz"}])
+
+    def test_a_layer_may_name_its_bulbs(self):
+        macs = ["d8a01100d128", "D8-A0-11-00-FC-98"]
+        layers = validate_schedule({"layers": [{"name": "Hall", "protocol": "wiz", "bulbs": macs}, {"name": "All", "protocol": "wiz"}], "cues": []})[0]
+        self.assertEqual(layers[0]["bulbs"], ["d8a01100d128", "d8a01100fc98"])
+        for wrong in ("d8a01100d128", ["nonsense"], ["d8a01100d128"] * 2, ["%012x" % number for number in range(33)]):
+            with self.subTest(wrong), self.assertRaisesRegex(ScheduleError, "^Layer Hall needs its bulbs"):
+                validate_schedule({"layers": [{"name": "Hall", "protocol": "wiz", "bulbs": wrong}], "cues": []})
+
+
+class FakeBulb:
+    """A bulb on 127.0.0.1 that answers like a real one, and writes down what it is sent."""
+
+    def __init__(self, mac="d8a01100d128", refuses=False, silent=False):
+        self.mac, self.refuses, self.silent = mac, refuses, silent
+        self.received = []
+        self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.socket.bind(("127.0.0.1", 0))
+        self.socket.settimeout(0.1)
+        self.port = self.socket.getsockname()[1]
+        self.running = True
+        self.thread = threading.Thread(target=self.serve, daemon=True)
+        self.thread.start()
+
+    def serve(self):
+        while self.running:
+            try:
+                data, address = self.socket.recvfrom(4096)
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            message = json.loads(data)
+            self.received.append(message)
+            if self.silent:
+                continue
+            method = message["method"]
+            if method == "getPilot":
+                result = {"mac": self.mac, "rssi": -60, "state": True, "sceneId": 0, "temp": 2700, "dimming": 80, "r": 0, "g": 80, "b": 255}
+            elif method == "getSystemConfig":
+                result = {"mac": self.mac, "moduleName": "ESP24_SHRGBW_01"}
+            else:
+                result = {"success": True}
+            answer = {"method": method, "id": message["id"], "env": "pro"}
+            if method == "setPilot" and self.refuses:
+                answer["error"] = {"code": -32602, "message": "Invalid params"}
+            else:
+                answer["result"] = result
+            self.socket.sendto(json.dumps(answer).encode(), address)
+
+    def sets(self):
+        return [message["params"] for message in self.received if message["method"] == "setPilot"]
+
+    def close(self):
+        self.running = False
+        self.thread.join()
+        self.socket.close()
+
+
+class TestWizOutput(unittest.TestCase):
+    def make(self, **keys):
+        for name in ("ANSWER_SECONDS", "LOOK_FOR_SECONDS"):  # a bulb on this computer answers at once
+            patcher = patch(f"protocols.wiz_handler.{name}", 0.2)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        bulb = FakeBulb(**keys)
+        self.addCleanup(bulb.close)
+        output = WizOutput(port=bulb.port, broadcast_addresses=["127.0.0.1"])
+        self.addCleanup(output.close)
+        return bulb, output
+
+    def wait_until(self, done):
+        """Wait for something a thread does, as long as a slow computer needs."""
+        deadline = time.monotonic() + 5
+        while not done() and time.monotonic() < deadline:
+            time.sleep(0.02)
+
+    def cue(self, **keys):
+        look = {} if "scene" in keys or "white" in keys else {"color": "#0050ff"}
+        return validate_schedule_cues([{"time": 0, "protocol": "wiz", **look, **keys}])[0]
+
+    def test_find_lists_the_bulbs_that_answer(self):
+        bulb, output = self.make()
+        self.assertEqual(
+            output.find(0.3),
+            [{"mac": "d8a01100d128", "host": "127.0.0.1", "model": "ESP24_SHRGBW_01", "on": True}],
+        )
+
+    def test_a_colour_cue_is_one_setpilot(self):
+        bulb, output = self.make()
+        output.find(0.2)
+        self.assertTrue(output.send_cue(self.cue(color="#ff3300", brightness=60)))
+        time.sleep(0.1)
+        self.assertEqual(bulb.sets(), [{"state": True, "dimming": 60, "r": 255, "g": 51, "b": 0}])
+        ids = [message["id"] for message in bulb.received]
+        self.assertEqual(len(set(ids)), len(ids), "every packet has its own id")
+
+    def test_white_and_scene_cues(self):
+        bulb, output = self.make()
+        output.find(0.2)
+        output.send_cue({"protocol": "wiz", "bulbs": [], "white": 2700, "brightness": 90})
+        output.send_cue({"protocol": "wiz", "bulbs": [], "scene": 5, "brightness": 80})
+        time.sleep(0.1)
+        self.assertEqual(bulb.sets(), [{"state": True, "dimming": 90, "temp": 2700}, {"state": True, "dimming": 80, "sceneId": 5}])
+
+    def test_brightness_0_is_off_and_a_low_one_is_the_bulbs_lowest(self):
+        bulb, output = self.make()
+        output.find(0.2)
+        output.send_cue(self.cue(brightness=0))
+        output.send_cue(self.cue(brightness=5))
+        output.send_cue(self.cue(color="#000000"))
+        time.sleep(0.1)
+        self.assertEqual([params.get("state") for params in bulb.sets()], [False, True, False])
+        self.assertEqual(bulb.sets()[1]["dimming"], 10)
+
+    def test_a_fade_goes_in_steps_and_ends_on_the_target(self):
+        bulb, output = self.make()
+        output.find(0.2)  # the bulb says it is blue at 80 %
+        output.send_cue(self.cue(color="#ff0000", brightness=40, fade=0.3))
+        self.wait_until(lambda: bulb.sets() and bulb.sets()[-1].get("r") == 255)
+        sets = bulb.sets()
+        self.assertGreaterEqual(len(sets), 4)
+        self.assertEqual(sets[-1], {"state": True, "dimming": 40, "r": 255, "g": 0, "b": 0})
+        reds = [params["r"] for params in sets]
+        self.assertEqual(reds, sorted(reds))
+        self.assertLess(reds[0], 255)
+
+    def test_a_fade_in_a_scene_changes_only_the_brightness(self):
+        bulb, output = self.make()
+        output.find(0.2)
+        output.send_cue(self.cue(scene=5, brightness=100))
+        output.send_cue(self.cue(scene=5, brightness=30, fade=0.3))
+        self.wait_until(lambda: bulb.sets() and bulb.sets()[-1] == {"dimming": 30})
+        sets = bulb.sets()
+        self.assertEqual(sets[0]["sceneId"], 5)
+        self.assertGreaterEqual(len(sets), 4)
+        for params in sets[1:]:
+            self.assertEqual(list(params), ["dimming"])
+        self.assertEqual(sets[-1], {"dimming": 30})
+
+    def test_a_bulb_that_was_not_found_gets_the_look_when_it_answers(self):
+        bulb, output = self.make()
+        self.assertTrue(output.send_cue(self.cue(bulbs=["d8a01100d128"], color="#ff0000")))
+        self.assertEqual(bulb.sets(), [])  # no address yet, and no waiting for one
+        output._probe()
+        time.sleep(0.3)
+        self.assertEqual(bulb.sets(), [{"state": True, "dimming": 100, "r": 255, "g": 0, "b": 0}])
+
+    def test_try_cue_says_who_answered_and_who_did_not(self):
+        bulb, output = self.make()
+        self.assertEqual(output.try_cue(self.cue()), (["d8a01100d128"], [], False))
+        self.assertEqual(output.try_cue(self.cue(bulbs=["d8a01100d128", "aaaaaaaaaaaa"])), (["d8a01100d128"], ["aaaaaaaaaaaa"], False))
+
+    def test_try_cue_notices_a_refusal(self):
+        bulb, output = self.make(refuses=True)
+        self.assertEqual(output.try_cue(self.cue()), ([], [], True))
+
+    def test_try_cue_with_nothing_on_the_network(self):
+        bulb, output = self.make(silent=True)
+        self.assertEqual(output.try_cue(self.cue()), ([], [], False))
+        self.assertEqual(output.try_cue(self.cue(bulbs=["d8a01100d128"])), ([], ["d8a01100d128"], False))
+
+    def test_blink_turns_the_bulb_off_and_on_twice_and_leaves_its_look(self):
+        bulb, output = self.make()
+        with patch("protocols.wiz_handler.BLINK_SECONDS", 0.02):
+            self.assertTrue(output.blink("d8a01100d128"))
+        states = [params["state"] for params in bulb.sets() if "state" in params]
+        self.assertEqual(states, [False, True, False, True])
+        self.assertEqual(bulb.sets()[-1], {"state": True, "dimming": 80, "r": 0, "g": 80, "b": 255})
+
+    def test_blink_of_a_bulb_that_is_not_there(self):
+        bulb, output = self.make(silent=True)
+        with patch("protocols.wiz_handler.BLINK_SECONDS", 0.02):
+            self.assertFalse(output.blink("d8a01100d128"))
+
+
+class TestWizLooks(unittest.TestCase):
+    def test_a_fade_from_off_keeps_the_target_colour_and_one_to_off_the_old(self):
+        red, black = ("color", (255, 0, 0), 100), ("color", (0, 0, 0), 0)
+        self.assertEqual(blend(black, red, 0.5), ("color", (255, 0, 0), 50))
+        self.assertEqual(blend(red, ("white", 2700, 0), 0.5), ("color", (255, 0, 0), 50))
+
+    def test_colours_and_whites_mix(self):
+        self.assertEqual(blend(("color", (0, 0, 100), 100), ("color", (100, 0, 0), 100), 0.5), ("color", (50, 0, 50), 100))
+        self.assertEqual(blend(("white", 2200, 100), ("white", 6500, 100), 0.5), ("white", 4350, 100))
+        self.assertEqual(blend(("white", 6500, 100), ("color", (0, 0, 255), 100), 0.5)[0], "color")
+        self.assertEqual(kelvin_to_rgb(2700)[0], 255)
+        self.assertEqual(kelvin_to_rgb(6500), (255, 254, 250))
+
+    def test_a_scene_does_not_mix(self):
+        self.assertEqual(blend(("color", (255, 0, 0), 100), ("scene", 5, 40), 0.25), ("scene", 5, 85))
+        self.assertEqual(blend(("scene", 5, 100), ("scene", 5, 0), 0.5), ("scene", 5, 50))
+        self.assertEqual(params_for(("scene", 5, 50), {"state": True, "sceneId": 5}), {"dimming": 50})
+        self.assertEqual(params_for(("scene", 5, 50), {"state": True, "sceneId": 6}), {"state": True, "dimming": 50, "sceneId": 5})
+
+    def test_scheduler_takes_only_bulbs_cues(self):
+        sent = []
+        scheduler = WizScheduler(SimpleNamespace(send_cue=sent.append))
+        scheduler.load_schedule([{"time": 0, "protocol": "wiz"}, {"time": 0, "protocol": "dmx"}])
+        self.assertEqual(len(scheduler.schedule), 1)
 
 
 class TestCueTiming(unittest.TestCase):
