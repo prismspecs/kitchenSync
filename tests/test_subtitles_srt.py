@@ -108,5 +108,41 @@ class SrtTests(unittest.TestCase):
         self.assertFalse(is_subtitle_only_update({}))
 
 
+class FrameSizeTests(unittest.TestCase):
+    """gst-python 1.26 wraps the caps structure (enter it to read it); 1.28 does not.
+    The Pi 4 logged "'StructureWrapper' object has no attribute 'get_int'"."""
+
+    class Structure:
+        def get_int(self, name):
+            return True, {"width": 1280, "height": 720}[name]
+
+    class Wrapper:
+        def __init__(self, structure):
+            self.structure = structure
+
+        def __enter__(self):
+            return self.structure
+
+        def __exit__(self, *exc):
+            return False
+
+    class Caps:
+        def __init__(self, structure):
+            self.structure = structure
+
+        def get_structure(self, index):
+            return self.structure
+
+    def test_plain_structure(self):
+        from subtitles.overlay import frame_size
+
+        self.assertEqual(frame_size(self.Caps(self.Structure())), (True, 1280, True, 720))
+
+    def test_wrapped_structure(self):
+        from subtitles.overlay import frame_size
+
+        self.assertEqual(frame_size(self.Caps(self.Wrapper(self.Structure()))), (True, 1280, True, 720))
+
+
 if __name__ == "__main__":
     unittest.main()

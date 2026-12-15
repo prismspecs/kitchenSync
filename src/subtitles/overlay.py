@@ -62,6 +62,19 @@ def fit_to_frame(overlay: Gst.Element, height: int, width: int) -> None:
     overlay.set_property("ypad", int(height * EDGE_PADDING))
 
 
+def frame_size(caps) -> tuple:
+    """(ok_w, width, ok_h, height) of the first structure of caps.
+
+    gst-python 1.26 (Raspberry Pi OS, Debian 13) hands the structure out in a
+    wrapper that must be entered (with ... as s) before it can be read; 1.28
+    hands out the structure itself."""
+    structure = caps.get_structure(0)
+    if not hasattr(structure, "get_int") and hasattr(structure, "__enter__"):
+        with structure as entered:
+            return (*entered.get_int("width"), *entered.get_int("height"))
+    return (*structure.get_int("width"), *structure.get_int("height"))
+
+
 class SubtitleOverlay:
     """The overlay element of one player, and what it shows."""
 
@@ -111,9 +124,7 @@ class SubtitleOverlay:
                 if event.type == Gst.EventType.SEGMENT:
                     self._segment = event.parse_segment().copy()
                 elif event.type == Gst.EventType.CAPS:
-                    structure = event.parse_caps().get_structure(0)
-                    ok_h, height = structure.get_int("height")
-                    ok_w, width = structure.get_int("width")
+                    ok_w, width, ok_h, height = frame_size(event.parse_caps())
                     if ok_h and ok_w:
                         fit_to_frame(self.element, height, width)
                         self._max_em = line_width_em(height, width)
