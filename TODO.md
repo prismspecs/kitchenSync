@@ -6,19 +6,17 @@ cleanup execution follows `docs/CLEANUP_REPORT.md`.
 
 ## Open
 
-- [ ] Merge `schedule-osc-timeline` into `main` (parked 2026-12-15). The owner wants
-      it merged. On `main`, one web-UI Update puts it on every device, so first:
-  - [ ] Boot splash on `ksync-pc1`: the owner runs `git pull && ./setup.sh` there
-        (needs their sudo password), then reboots with the TV on. Check: splash shows
-        early (no long black), both displays fit, no text at the X handover, Esc
-        still opens the GRUB menu. Read `journalctl -b -u kitchensync -u plymouth-quit`.
-  - [ ] Boot-test the branch on one Pi (`pi5_1`): it boots, plays a film, its web
-        page works, its name becomes `ks-pi-…`. Nothing on the branch has run on a Pi.
-  - [ ] Merge: `main` has one commit the branch lacks (`0d2b26d`, ROADMAP Track D);
-        it merges cleanly. Merge it into the branch, fast-forward `main`, push. Open
-        PR "feat: add media-first device controller" (`webui-device-grid`) is
-        already inside the branch.
-  - [ ] Point `ksync-pc1`'s checkout back at `main`.
+- [x] Merged `schedule-osc-timeline` into `main` (2026-12-15), at the owner's call,
+      before any Pi had run it: the Update button only runs `git pull`, so `main`
+      was the way to put it on a Pi nobody could log in to. Until each item below is
+      done, do not press Update on more than one screen at a time.
+  - [ ] Boot-test on one Pi (`pi4_1`, 2026-12-15): it boots, plays a film, its web
+        page works, its name becomes `ks-pi-…`, it syncs with `ks-pc-dd99`.
+  - [ ] Boot splash on `ksync-pc1`: the owner runs `./setup.sh` there (needs their
+        sudo password), then reboots with the TV on. Check: splash shows early (no
+        long black), both displays fit, no text at the X handover, Esc still opens
+        the GRUB menu. Read `journalctl -b -u kitchensync -u plymouth-quit`.
+  - [x] `ksync-pc1`'s checkout is back on `main` (2026-12-15).
 - [ ] Local content caching (`enable_caching` is a stub).
 - [ ] Multi-channel MIDI improvements (feature dormant; see docs/MIDI_CONTROL.md).
 - [ ] Bystander Status Overlay: visual status screen (IP, ID, status) for
